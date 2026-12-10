@@ -1,0 +1,33 @@
+AERIAL TV
+
+Connect with the server address, username and password from your Xtream Codes provider. Include the port and any installation subdirectory in the server address. The app fetches your account status, Live TV, Movies, Series and episode lists through player_api.php. Refresh reloads the selected section. Stars save favorites for the current server and username on this device. Disconnect ends playback and clears the in-memory account and catalogs.
+
+Quick start on a computer
+
+Extract the whole ZIP. Open index.html to use a provider that accepts direct browser connections. Opening it as a local file can fail when providers reject the file origin. The included connector handles this case.
+
+Run the connector
+
+Use Node.js 22 or later. Open a terminal in the extracted folder. In Windows PowerShell, enter these commands, replacing the URL (including its port) with the one from your provider.
+
+  $env:IPTV_SERVER = 'https://YOUR-PROVIDER:PORT'
+  node server.mjs
+
+On macOS or Linux:
+
+  IPTV_SERVER='https://YOUR-PROVIDER:PORT' node server.mjs
+
+Open http://127.0.0.1:8080 and enter your account credentials. The connector fills in the configured server address and relays the API, HLS manifests, segments, keys and video byte-range requests through the app origin. It also accepts HTTP providers. No third-party packages or build step are required. Use Ctrl+C to stop.
+
+If the provider redirects streams to a separate CDN, configure its exact origin (scheme, hostname and port) in IPTV_MEDIA_ORIGINS. Separate multiple origins with commas and restart the connector. Ask your provider for its media origins when needed.
+
+iOS, Android and web
+
+For direct connections, host the HTML, CSS, JS, icons and manifest on an HTTPS static host. For providers that require the connector, run server.mjs on your host and route HTTPS requests to its local port. Open that HTTPS address on each device and sign in. On iOS use Safari's Add to Home Screen. On Android use the browser's install or home-screen option. The default 127.0.0.1 address on your computer is accessible only on that computer.
+
+Deployment notes
+
+PORT defaults to 8080 and HOST defaults to 127.0.0.1. For network access, put the connector behind HTTPS and use a private network or access control appropriate for your installation. Disable query-string and stream-path logging on upstream reverse proxies: the Xtream protocol carries credentials in those URLs. The connector does not log requests. Provider media must use a codec and container supported by the device; the connector does not transcode. Live TV uses M3U8/HLS, and on-demand titles use the container extension supplied by the provider.
+
+HLS.js light v1.6.13 is bundled under its BSD 2-Clause license (hls-LICENSE.txt).
+
