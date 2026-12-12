@@ -8,12 +8,11 @@ const sections = {
 
 function normalizeServer(value) {
   let url;
-  try { url = new URL(value.trim()); } catch { throw Error('Enter the full server URL, including http:// or https://.'); }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw Error('Enter a server URL and use the separate username and password fields.');
+  try { url = new URL(value.trim()); } catch { throw Error('Enter the full HTTPS server address.'); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw Error('Use a public HTTPS server address without embedded credentials.');
   }
-  url.search = ''; url.hash = '';
-  return url.href.replace(/\/(player_api|get)\.php\/?$/i, '').replace(/\/+$/, '');
+  return url.href.replace(/\/(player_api|get)\.php\/?$/i,'').replace(/\/+$/,'');
 }
 
 function extension(value, fallback) {
@@ -22,41 +21,39 @@ function extension(value, fallback) {
 }
 
 class Provider {
-  constructor(server, username, password, relay) {
+  constructor(server) {
     this.server = normalizeServer(server);
-    this.username = username.trim();
-    this.password = password;
-    this.base = relay || this.server;
     this.controller = new AbortController();
   }
-  disconnect() { this.controller.abort(); this.password = ''; }
-  async api(action, parameters = {}) {
-    const endpoint = new URL(this.base + '/player_api.php');
-    endpoint.search = new URLSearchParams({ username: this.username, password: this.password, ...parameters });
-    if (action) endpoint.searchParams.set('action', action);
+  disconnect() {
+    this.controller.abort();
+    return fetch('/session',{method:'DELETE',headers:{'X-Aerial':'1'},keepalive:true}).catch(()=>{});
+  }
+  async request(path, options={}) {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (this.controller.signal.aborted) throw Error('Disconnected.');
-    this.controller.signal.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, 30000);
+    this.controller.signal.addEventListener('abort', abort, {once:true});
+    const timer = setTimeout(abort,35000);
     try {
-      const response = await fetch(endpoint, { signal: controller.signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
-      if ([401,403].includes(response.status)) throw Error('Access denied. Check your username, password and subscription.');
-      if (!response.ok) throw Error('The server returned HTTP ' + response.status + '. Check its address and try again.');
-      try { return await response.json(); } catch { throw Error('The server did not return an Xtream API response. Check the address and port.'); }
-    } catch (error) {
-      if (controller.signal.aborted) throw Error(this.controller.signal.aborted ? 'Disconnected.' : 'The server timed out. Try again.');
-      if (error instanceof TypeError) throw Error('Could not reach the server. Check the address and port, or use the included connector if the provider blocks browser access.');
-      throw error;
-    } finally { clearTimeout(timer); this.controller.signal.removeEventListener('abort', abort); }
+      const response = await fetch(path,{...options,signal:controller.signal,cache:'no-store',redirect:'error',credentials:'same-origin'});
+      const result = await response.json();
+      if (!response.ok) throw Error(result.error || 'Connector request failed.');
+      return result;
+    } catch (e) {
+      if (controller.signal.aborted) throw Error('Connection interrupted or timed out.');
+      if (e instanceof TypeError || e instanceof SyntaxError) throw Error('Could not contact the Aerial connector.');
+      throw e;
+    } finally { clearTimeout(timer); this.controller.signal.removeEventListener('abort',abort); }
   }
-  async authenticate() {
-    const account = (await this.api())?.user_info;
-    if (!account || String(account.auth) !== '1') throw Error('Login failed. Check the server address, username and password.');
-    if (account.status && String(account.status).toLowerCase() !== 'active') throw Error('This subscription is ' + String(account.status).toLowerCase() + '.');
-    const expiry = Number(account.exp_date);
-    if (expiry > 0 && expiry * 1000 <= Date.now()) throw Error('This subscription has expired.');
-    this.formats = Array.isArray(account.allowed_output_formats) ? account.allowed_output_formats.map(s => String(s).toLowerCase()) : [];
+  api(action,parameters={}) {
+    return this.request('/catalog?'+new URLSearchParams({action,...parameters}));
+  }
+  async authenticate(user,password) {
+    const {user_info} = await this.request('/session',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Aerial':'1'},
+      body:JSON.stringify({address:this.server,user,password})});
+    this.formats = user_info.allowed_output_formats.map(s=>s.toLowerCase());
   }
   async catalog(kind) {
     const section = sections[kind];
@@ -90,8 +87,7 @@ class Provider {
     if (item.kind === 'live' && this.formats.length && !this.formats.includes('m3u8') && !this.formats.includes('hls')) {
       throw Error('The provider does not list HLS for this account. Ask it to enable M3U8 output for browser playback.');
     }
-    return this.base + '/' + item.kind + '/' + [this.username, this.password, item.id].map(encodeURIComponent).join('/') + '.' +
-      (item.kind === 'live' ? 'm3u8' : item.ext);
+    return '/stream/'+item.kind+'/'+encodeURIComponent(item.id)+'.'+(item.kind === 'live' ? 'm3u8' : item.ext);
   }
 }
 
