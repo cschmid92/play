@@ -1,0 +1,4 @@
+/vendor/*.js
+/vendor/av/*.js
+/vendor/av/*.wasm
+/vendor/**/*.tmp

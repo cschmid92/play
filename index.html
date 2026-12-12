@@ -6,31 +6,42 @@
   <meta name="description" content="Watch live TV, movies and series from your IPTV server.">
   <title>Aerial TV</title>
   <link rel="icon" href="brand.svg"><link rel="apple-touch-icon" href="icon-192.png"><link rel="manifest" href="manifest.webmanifest">
-  <link rel="stylesheet" href="style.css"><script defer src="library.js"></script><script defer src="app.js"></script>
+  <link rel="stylesheet" href="style.css"><script defer src="library.js"></script><script defer src="player.js"></script><script defer src="app.js"></script>
 </head>
 <body>
 <header><div class="bar"><a class="brand" href="./" aria-label="Aerial TV home"><img src="brand.svg" alt="">aerial<sup>TV</sup></a><span class="head-status" id="status">Personal IPTV player</span><button hidden id="logout" type="button">Disconnect</button></div></header>
 <main>
 <section id="entry" class="entry">
   <div class="signal" aria-hidden="true"><div class="rings"><img src="brand.svg" alt=""></div></div>
-  <form id="login">
+  <form id="login" autocomplete="off">
     <div class="eyebrow">XTREAM CODES</div><h1>Connect your server</h1>
     <p class="intro">Use the server address and login details from your IPTV provider.</p>
-    <label>Server URL<input id="server" type="url" autocomplete="url" autocapitalize="none" spellcheck="false" placeholder="https://" required></label>
+    <label>Server URL<input id="server" type="url" autocomplete="url" autocapitalize="none" spellcheck="false" placeholder="https://" maxlength="512" required></label>
     <label>Username<input id="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
-    <label>Password<span class="password"><input id="password" type="password" autocomplete="current-password" required><button id="reveal" type="button" aria-pressed="false" aria-label="Show password">Show</button></span></label>
-    <p id="loginError" role="alert"></p><button id="connect" class="primary" type="submit">Connect</button>
+    <label>Password<span class="password"><input id="password" type="password" autocomplete="off" maxlength="256" required><button id="reveal" type="button" aria-pressed="false" aria-label="Show password">Show</button></span></label>
+    <p id="loginError" role="alert"></p><button id="connect" disabled class="primary" type="submit">Connect</button>
   </form>
 </section>
 <section id="library" hidden>
   <nav id="tabs" aria-label="Content library"><button data-kind="live">Live TV</button><button data-kind="movie">Movies</button><button data-kind="series">Series</button></nav>
   <div class="library-heading"><div><div class="eyebrow" id="serverName"></div><h1 id="sectionTitle">Live TV</h1></div><button id="refresh">Refresh</button></div>
-  <div class="tools"><input type="search" id="search" placeholder="Search" aria-label="Search titles"><select id="category" aria-label="Category"><option value="">All categories</option></select><button id="favorites" aria-pressed="false">☆ Favorites</button></div>
+  <div class="tools"><input type="search" id="search" placeholder="Search" aria-label="Search titles"><div id="categoryPicker">
+    <button id="category" aria-expanded="false" aria-controls="categoryMenu">All categories</button>
+    <div id="categoryMenu" hidden>
+      <input type="search" id="categoryFilter" placeholder="Find a category" aria-label="Filter categories" autocomplete="off">
+      <div id="categoryOptions" aria-label="Category options"></div>
+    </div>
+  </div><button id="favorites" aria-pressed="false">☆ Favorites</button></div>
   <p id="notice" role="status"></p><ul id="items"></ul><button id="more" hidden>Show more</button>
 </section>
 </main>
 <dialog id="viewer" aria-labelledby="watchTitle"><div class="viewer-head"><h2 id="watchTitle"></h2><button id="close" aria-label="Close player">Close</button></div>
 <div id="episodes" hidden><label>Season<select id="season"></select></label><div id="episodeList"></div></div>
-<div id="screen" hidden><video id="video" playsinline controls preload="none"></video><p id="now"></p></div>
+<div id="screen" hidden><video id="video" playsinline controls preload="none"></video><div id="extended" hidden>
+  <div id="canvas"></div>
+  <div class="controls"><button id="togglePlay">Play</button><input type="range" id="seek" aria-label="Seek" min="0" max="0" value="0"><span id="elapsed"></span>
+    <button id="toggleSound">Mute</button><button id="maximize">Fullscreen</button></div>
+</div>
+<div class="controls"><button id="alternate" hidden>Use extended player</button><select aria-label="Audio track" id="audioTrack" hidden></select></div></div>
 <p id="playerStatus" role="status"></p><button id="retry" hidden>Retry playback</button></dialog>
 </body></html>
