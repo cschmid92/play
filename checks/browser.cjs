@@ -13,7 +13,7 @@ async function main() {
     const errors = [];
     const diagnostics = [];
     page.on('console',msg => { if (['error','warning'].includes(msg.type())) diagnostics.push(msg.text()); });
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', error => errors.push(error.stack || error.message));
     await page.route('https://provider.example/**', async route => {
       const url = new URL(route.request().url());
       const headers = {'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Headers':'Range',
