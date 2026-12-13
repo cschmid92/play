@@ -5,6 +5,12 @@ const decoders = new Map([
   [2,'mpeg2video'],[12,'mpeg4'],[27,'h264'],[139,'vp8'],[167,'vp9'],[173,'hevc'],[225,'av1'],
   [86017,'mp3'],[86018,'aac'],[86019,'ac3'],[86020,'dca'],[86021,'vorbis'],[86028,'flac'],[86056,'eac3'],[86076,'opus']
 ]);
+// A retired libmedia pipeline can cancel outstanding reads after destroy() settles.
+// Awaited operations still reject. Only unobserved cancellations from our own teardown are expected.
+const playerTeardown = {active:false,cancelled:new Error('Media request cancelled on player shutdown')};
+window.addEventListener('unhandledrejection',event => {
+  if (event.reason === playerTeardown.cancelled) event.preventDefault();
+});
 const AerialCodecs = new Map();
 function codecName(type,id) {
   return type === 'decoder' ? decoders.get(id) : type === 'resampler' ? 'resample' : type === 'stretchpitcher' ? 'stretchpitch' : undefined;
@@ -93,7 +99,10 @@ class MediaPlayer {
     this.video.pause(); this.video.removeAttribute('src'); this.video.load();
     const old = this.av;
     this.av = null;
-    if (old) this.closing = this.closing.then(()=>old.destroy()).catch(()=>{});
+    if (old) this.closing = this.closing.then(async () => {
+      playerTeardown.active = true;
+      try { await old.destroy(); } finally { playerTeardown.active = false; }
+    }).catch(()=>{});
     el('canvas').replaceChildren();
     el('viewer').classList.remove('expanded');
     for (const id of ['extended','alternate','audioTrack','retry']) el(id).hidden = true;

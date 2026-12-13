@@ -19,7 +19,7 @@ function harness(fetch) {
   }
   const el=id=>{if(!nodes.has(id)) nodes.set(id,node()); return nodes.get(id);};
   const ctx=vm.createContext({ URL,URLSearchParams,AbortController,TextDecoder,TextEncoder,setTimeout,clearTimeout,fetch,atob,
-    window:{isSecureContext:true},location:{protocol:'file:'},navigator:{},
+    window:{isSecureContext:true,addEventListener(){}},location:{protocol:'file:'},navigator:{},
     ResizeObserver:class{observe(){}},document:{baseURI:pathToFileURL(path.join(root,'index.html')).href,
       getElementById:el,createElement:node,createDocumentFragment:node,addEventListener(){},querySelectorAll:()=>[],head:node()}});
   const run=s=>vm.runInContext(s,ctx);
