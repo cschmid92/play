@@ -1,6 +1,6 @@
 AERIAL TV
 
-Extract the entire folder and open index.html in a current desktop browser, or serve the same folder from your own HTTPS static host for phones and tablets. No installation, build, backend or demo account is required. Enter the final HTTPS address, username and password supplied by your Xtream provider. The API must allow browser requests from the page's origin (CORS); local files commonly send the origin "null". Hosting on an allowed HTTPS origin can help when local files are refused.
+Extract the entire folder and open index.html in a current desktop browser, or serve the same folder from your own HTTPS static host for phones and tablets. No installation, build, backend or demo account is required. Enter the final HTTP or HTTPS address, username and password supplied by your Xtream provider. The API must allow browser requests from the page's origin (CORS); local files commonly send the origin "null". Hosting on an allowed HTTPS origin can help when local files are refused.
 
 Use the category button to search categories. Arrow keys move between results, Enter selects a category and Escape closes the list. Title search and favorites still apply independently.
 
@@ -10,7 +10,7 @@ Live TV uses HLS. Movies and episodes use the browser player for MP4, M4V, MOV a
 Privacy and security
 Use a trusted copy of Aerial, a current browser and a password unique to your IPTV account. The app holds the login in memory for the current session. Only favorite IDs are saved under a per-account key. Xtream includes the credentials in API and stream URLs visible to the provider, browser and extensions with access. Disconnect clears the app session. A compromised provider can read its own account credentials or send faulty media.
 
-The app enforces HTTPS for providers, rejects API redirects, limits catalog payloads and renders provider labels as text. Once signed in, the page restricts network and media sources to the provider origin and local player resources. Third-party artwork, cross-origin playlist segments and separate CDN redirects are blocked. An HTTP-only or CORS-blocked provider needs a different access method. A stale or compromised client cannot be made safe by this app.
+HTTPS is preferred. HTTP provider access requires confirmation before any credentials are sent. On a plain HTTP player page the code itself can also be modified in transit; the app warns before connecting, and favorites stay in memory when Web Crypto is unavailable. The app rejects API redirects, limits catalog payloads and renders provider labels as text. Once signed in, the page restricts network and media sources to the provider origin and local player resources. Third-party artwork, cross-origin playlist segments and separate CDN redirects are blocked. Browsers can block a remote HTTP provider as mixed content from HTTPS, localhost or file: pages. If the provider only offers HTTP, a plain HTTP static host on a trusted network can serve this folder. The provider must still allow the player origin via CORS. A stale or compromised client cannot be made safe by this app.
 
 Bundled players
 HLS.js 1.7.5 from https://github.com/video-dev/hls.js (Apache-2.0, hls-LICENSE.txt).

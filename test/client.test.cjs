@@ -34,7 +34,7 @@ test('direct file login uses HTTPS, rejects API redirects and omits cookies and 
   assert.equal(req.url.origin,'https://tv.example');
   assert.equal(req.url.pathname,'/sub/player_api.php');
   assert.equal(req.init.credentials,'omit');assert.equal(req.init.redirect,'error');assert.equal(req.init.referrerPolicy,'no-referrer');
-  for(const url of ['http://tv.example','https://a:b@tv.example','https://tv.example/?password=p'])
+  for(const url of ['ftp://tv.example','https://a:b@tv.example','https://tv.example/?password=p'])
     assert.throws(()=>run('normalizeServer('+JSON.stringify(url)+')'));
   run('p.disconnect()');assert.equal(run('p.password'),'');
 });
@@ -78,4 +78,21 @@ test('all bundled decoder and audio modules load as classic scripts from file an
     const bytes=await run('loadCodec('+JSON.stringify(name)+')');
     assert(await WebAssembly.compile(bytes));
   }
+});
+
+test('HTTP works only after login confirmation and preserves scheme and origin',async()=>{
+  let requests=0, message='';
+  const {ctx,el,run}=harness(async()=>{requests++;return Response.json({user_info:{auth:1}})});
+  el('server').value='http://tv.example:8080/api';el('username').value='user';el('password').value='pass';
+  ctx.window.confirm=text=>{message=text;return false};
+  await el('login').onsubmit({preventDefault(){}});
+  assert.match(message,/without encryption/);assert.match(message,/tv\.example:8080/);assert.equal(requests,0);
+  assert.equal(run("confirmConnection('https://tv.example')"),true);
+  ctx.window.confirm=()=>true;
+  assert.equal(run("confirmConnection('http://tv.example')"),true);
+  assert.equal(run("new Provider('http://tv.example:8080/api','user','pass').stream({kind:'movie',id:1,ext:'mp4'})"),'http://tv.example:8080/api/movie/user/pass/1.mp4');
+  assert.equal(run("poster('/a.jpg','http://tv.example')"),'http://tv.example/a.jpg');
+  assert.equal(run("poster('https://other.example/a.jpg','http://tv.example')"),'');
+  ctx.window.isSecureContext=false;ctx.window.confirm=text=>{message=text;return false};
+  assert.equal(run("confirmConnection('https://tv.example')"),false);assert.match(message,/player page/);
 });

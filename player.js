@@ -132,7 +132,7 @@ class MediaPlayer {
     const fallback = () => {
       if (version !== this.version) return;
       if (mode === 'auto' && !playlist && !extended) return this.open(item,source,'extended');
-      this.fail('Playback failed. Check the provider\'s HTTPS stream, browser access (CORS), and audio/video format.');
+      this.fail('Playback failed. Check the provider\'s stream, browser access (CORS), and audio/video format.');
     };
     try {
       if (extended) {

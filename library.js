@@ -8,9 +8,9 @@ const sections = {
 
 function normalizeServer(value) {
   let url;
-  try { url = new URL(value.trim()); } catch { throw Error('Enter the full HTTPS provider address.'); }
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
-    throw Error('Use HTTPS and enter credentials in the separate login fields.');
+  try { url = new URL(value.trim()); } catch { throw Error('Enter the full HTTP or HTTPS provider address.'); }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw Error('Enter an HTTP or HTTPS address without credentials, query or fragment.');
   }
   return url.href.replace(/\/(player_api|get)\.php\/?$/i,'').replace(/\/+$/,'');
 }
@@ -21,7 +21,7 @@ function poster(value,server) {
   if (typeof value !== 'string' || !value || value.length > 1500) return '';
   try {
     const url = new URL(value,server+'/');
-    if (url.origin === new URL(server).origin && !url.username && !url.password && url.protocol === 'https:') return url.href;
+    if (url.origin === new URL(server).origin && !url.username && !url.password && ['http:', 'https:'].includes(url.protocol)) return url.href;
   } catch { /* An invalid poster leaves the title initial visible. */ }
   return '';
 }
@@ -76,7 +76,12 @@ class Provider {
       return await readJson(response,action ? 24*1024*1024 : 65536);
     } catch (error) {
       if (controller.signal.aborted) throw Error(this.controller.signal.aborted ? 'Disconnected.' : 'The server timed out. Try again.');
-      if (error instanceof TypeError) throw Error('Could not reach the server. Check HTTPS, the final API address and whether the provider allows browser requests (CORS).');
+      if (error instanceof TypeError) {
+        if (endpoint.protocol === 'http:' && window.isSecureContext) {
+          throw Error('HTTP connection failed. Browsers can block HTTP providers from HTTPS or local-file pages. Use an HTTPS provider address if available, and check browser access (CORS).');
+        }
+        throw Error('Could not reach the provider. Check its final API address and whether it allows browser requests (CORS).');
+      }
       throw error;
     } finally { clearTimeout(timer); this.controller.signal.removeEventListener('abort', abort); }
   }

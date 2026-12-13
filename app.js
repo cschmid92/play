@@ -13,6 +13,7 @@ function make(tag, text) {
 }
 function favoriteId(item) { return item.kind + '/' + item.id; }
 function saveFavorites() {
+  if (!favoriteKey) return;
   try { localStorage.setItem(favoriteKey, JSON.stringify([...favorites])); } catch { /* Session state stays available. */ }
 }
 function restrictMedia(server) {
@@ -114,28 +115,43 @@ async function openSection(next, refresh = false) {
     listings = items; cache.set(kind,items); updateCategories(); draw();
   } catch (e) { if (version === catalogVersion) { updateCategories(); el('notice').textContent = e.message; } }
 }
+function confirmConnection(server) {
+  const url = new URL(server);
+  const warnings = [];
+  if (!window.isSecureContext) warnings.push('This player page was delivered over an insecure connection. Someone on the network could modify it and steal your login.');
+  if (url.protocol === 'http:') warnings.push('HTTP sends your IPTV username, password and streams without encryption. Someone on the network could read or change them.');
+  if (!warnings.length) return true;
+  return window.confirm(warnings.join('\n\n')+'\n\nContinue connecting to '+url.host+'?');
+}
+
+async function loadFavorites(url, username) {
+  favorites = new Set(); favoriteKey = '';
+  if (!window.crypto?.subtle) return;
+  const account = JSON.stringify([url,username]);
+  const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(account));
+  favoriteKey = 'aerial-favorites-v3/'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  try {
+    const old = 'aerial-favorites-v2/'+account;
+    const saved = localStorage.getItem(favoriteKey) || localStorage.getItem(old) || '[]';
+    favorites = new Set(JSON.parse(saved));
+    if (localStorage.getItem(old)) { localStorage.setItem(favoriteKey,saved); localStorage.removeItem(old); }
+  } catch { favorites = new Set(); }
+}
+
 el('login').onsubmit = async event => {
   event.preventDefault(); if (el('connect').disabled) return;
   el('loginError').textContent = ''; el('connect').disabled = true; el('connect').textContent = 'Connecting…';
   let candidate;
   try {
-    if (!window.isSecureContext) throw Error('Open index.html locally or host Aerial over HTTPS.');
     const url = normalizeServer(el('server').value), username = el('username').value.trim();
+    if (!confirmConnection(url)) return;
     candidate = new Provider(url, username, el('password').value);
     await candidate.authenticate();
     restrictMedia(url);
     provider = candidate; el('password').value = '';
-    const account = JSON.stringify([url,username]);
-    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(account));
-    favoriteKey = 'aerial-favorites-v3/'+Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
-    try {
-      const old = 'aerial-favorites-v2/'+account;
-      const saved = localStorage.getItem(favoriteKey) || localStorage.getItem(old) || '[]';
-      favorites = new Set(JSON.parse(saved));
-      if (localStorage.getItem(old)) { localStorage.setItem(favoriteKey,saved); localStorage.removeItem(old); }
-    } catch { favorites = new Set(); }
+    await loadFavorites(url,username);
     el('entry').hidden = true; el('library').hidden = false; el('logout').hidden = false;
-    el('status').textContent = 'Connected'; el('serverName').textContent = new URL(url).host;
+    el('status').textContent = url.startsWith('http:') || !window.isSecureContext ? 'Connected (HTTP)' : 'Connected'; el('serverName').textContent = new URL(url).host;
     await openSection('live');
   } catch (e) { candidate?.disconnect(); el('password').value = ''; el('loginError').textContent = e.message; }
   finally { el('connect').disabled = false; el('connect').textContent = 'Connect'; }
