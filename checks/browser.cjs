@@ -1,0 +1,114 @@
+// Browser integration check. Run with Playwright Core, Chrome, and a short HEVC/AAC and HEVC/E-AC-3 MKV fixtures.
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { pathToFileURL } = require('node:url');
+
+async function check(browser,clips,cdn,insecure) {
+  const page = await browser.newPage();
+  const root = path.resolve(__dirname,'..');
+  const provider = insecure ? 'http://localhost:3456' : 'https://provider.example';
+  let dialogs = 0;
+  page.on('dialog', async dialog => { dialogs++; await dialog.dismiss(); });
+  if (insecure) {
+    await page.route('http://localhost/**',route => {
+      const file = path.resolve(root,'.'+new URL(route.request().url()).pathname);
+      if (!file.startsWith(root+path.sep)) return route.abort();
+      return route.fulfill({path:file});
+    });
+  }
+  const errors = [];
+  const diagnostics = [];
+  page.on('console',msg => { if (['error','warning'].includes(msg.type())) diagnostics.push(msg.text()); });
+  page.on('pageerror', error => errors.push(error.stack || error.message));
+  await page.route(provider+'/**', async route => {
+    const url = new URL(route.request().url());
+    const headers = {'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Headers':'Range',
+      'Access-Control-Expose-Headers':'Content-Range, Accept-Ranges, Content-Length'};
+    if (url.pathname.endsWith('/player_api.php')) {
+      const action = url.searchParams.get('action');
+      let json;
+      if (!action) json = {user_info:{auth:1}};
+      else if (action.endsWith('categories')) json = [{category_id:1,category_name:'Cinema'}];
+      else if (action === 'get_series_info') json = {episodes:{1:[{id:4,title:'Episode',container_extension:'mkv'}]}};
+      else json = [{stream_id:3,series_id:3,category_id:1,name:'Playback check',container_extension:'mkv'}];
+      return route.fulfill({headers,json});
+    }
+    const kind=url.pathname.split('/')[1];
+    if (insecure) return route.fulfill({status:302,headers:{...headers,Location:cdn+'/'+kind}});
+    const movie=clips[kind];
+    const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start = Number(range?.[1] || 0), end = Math.min(movie.length-1,Number(range?.[2] || movie.length-1));
+    if (range) headers['Content-Range'] = 'bytes '+start+'-'+end+'/'+movie.length;
+    headers['Accept-Ranges'] = 'bytes';
+    await route.fulfill({status:range ? 206 : 200,contentType:'application/octet-stream',headers,body:movie.subarray(start,end+1)});
+  });
+  await page.goto(insecure ? 'http://localhost/index.html' : pathToFileURL(path.resolve(__dirname,'../index.html')).href);
+  await page.locator('#server').fill(provider);
+  await page.locator('#username').fill('qa');
+  await page.locator('#password').fill('qa');
+  await page.locator('#connect').click();
+  await page.locator('#items .pick').first().waitFor();
+  await page.locator('#category').click();
+  await page.locator('#categoryFilter').fill('cin');
+  await page.locator('#categoryFilter').press('Enter');
+  assert.equal(await page.locator('#category').textContent(),'Cinema');
+  for (const kind of ['movie','series']) {
+    await page.locator('[data-kind='+kind+']').click();
+    await page.locator('#items .pick').first().click();
+    if (kind === 'series') await page.locator('#episodeList button').first().click();
+    try {
+      await page.waitForFunction(() => player.av && Number(player.av.currentTime) > 400, null, {timeout:20000});
+    } catch (error) {
+      throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
+    }
+    assert(await page.evaluate(() => player.av.getStreams().some(s=>String(s.mediaType).toLowerCase()==='audio')));
+    const audioPresent = await page.evaluate(async () => {
+      const output = player.av.getAudioOutputNode();
+      const analyser = output.context.createAnalyser();
+      output.connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+      try {
+        for (let attempt=0; attempt<30; attempt++) {
+          analyser.getByteTimeDomainData(samples);
+          if (samples.some(value=>Math.abs(value-128)>1)) return true;
+          await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        return false;
+      } finally { output.disconnect(analyser); }
+    });
+    assert(audioPresent,kind+' should produce an audio signal');
+    assert.equal(await page.locator('#video').isVisible(),false);
+    await page.locator('#close').click();
+    await page.evaluate(() => player.closing);
+  }
+  assert.equal(dialogs,0);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log('Passed sign-in, category selection and MKV movie/episode playback for '+provider);
+}
+
+async function main() {
+  const clips={movie:fs.readFileSync(process.argv[2]),series:fs.readFileSync(process.argv[3])};
+  const cdn=http.createServer((req,res)=>{
+    const bytes=clips[req.url.slice(1)];
+    if (!Buffer.isBuffer(bytes)) {res.writeHead(404).end();return;}
+    const range=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start=Number(range?.[1] || 0), end=Math.min(bytes.length-1,Number(range?.[2] || bytes.length-1));
+    res.setHeader('Access-Control-Allow-Origin','*'); res.setHeader('Access-Control-Allow-Headers','Range');
+    res.setHeader('Access-Control-Expose-Headers','Content-Range, Accept-Ranges, Content-Length');
+    res.setHeader('Accept-Ranges','bytes'); res.setHeader('Content-Type','application/octet-stream');
+    if(range){ res.statusCode=206; res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+bytes.length); }
+    res.end(bytes.subarray(start,end+1));
+  });
+  await new Promise(resolve=>cdn.listen(0,'127.0.0.1',resolve));
+  const address='http://127.0.0.1:'+cdn.address().port;
+  const browser = await chromium.launch({ channel:'chrome', headless:true });
+  try {
+    await check(browser,clips,address,false);
+    await check(browser,clips,address,true);
+  } finally { await browser.close(); cdn.close(); }
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

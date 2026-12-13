@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { createReadStream, existsSync } from 'node:fs';
+import { fetchProvider } from './provider-fetch.mjs';
 import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,7 +13,7 @@ const project = dirname(fileURLToPath(import.meta.url));
 const root = existsSync(join(project, 'dist', 'index.html')) ? join(project, 'dist') : project;
 const publicFiles = new Map(Object.entries({
   'index.html':'text/html; charset=utf-8', 'style.css':'text/css', 'app.js':'text/javascript',
-  'library.js':'text/javascript', 'sw.js':'text/javascript', 'hls.light.min.js':'text/javascript',
+  'player.js':'text/javascript', 'library.js':'text/javascript', 'sw.js':'text/javascript', 'hls.light.min.js':'text/javascript',
   'brand.svg':'image/svg+xml', 'icon-192.png':'image/png', 'icon-512.png':'image/png',
   'manifest.webmanifest':'application/manifest+json', 'hls-LICENSE.txt':'text/plain'
 }));
@@ -52,7 +53,7 @@ async function boundedManifest(body) {
 }
 export function rewriteManifest(text, base, allowed) {
   const resource = value => {
-    if (/^data:/i.test(value)) return value;
+    if (/^data:/i.test(value)) throw stop(502,'Invalid playlist resource.');
     return seal(checked(new URL(value,base),allowed).href);
   };
   return text.split(/\r?\n/).map(line => {
@@ -61,7 +62,8 @@ export function rewriteManifest(text, base, allowed) {
     return resource(line.trim());
   }).join('\n');
 }
-export function createHandler({server='', mediaOrigins=[], fetcher=fetch, directory=root}={}) {
+export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider, directory=root, origin=''}={}) {
+  const hostOverride = origin ? new URL(origin).host : '';
   const base = server ? new URL(server) : null;
   if (base && (!['http:','https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash)) throw Error('IPTV_SERVER must be an HTTP(S) server base URL.');
   const basePath = base?.pathname.replace(/\/(player_api|get)\.php\/?$/i,'').replace(/\/+$/,'') || '';
@@ -72,6 +74,9 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetch, direct
     const aborter = new AbortController();
     res.on('close',() => aborter.abort());
     try {
+      let host;
+      try { host = new URL('http://'+req.headers.host).hostname.replace(/^\[|\]$/g,''); } catch { throw stop(403,'Invalid host.'); }
+      if (hostOverride ? req.headers.host !== hostOverride : !['localhost','127.0.0.1','::1',req.socket.localAddress].includes(host)) throw stop(403,'Invalid player host.');
       if (!['GET','HEAD'].includes(req.method)) throw stop(405,'Method unavailable.');
       const incoming = new URL(req.url,'http://localhost');
       if (incoming.pathname === '/aerial-provider.json') {
@@ -79,15 +84,17 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetch, direct
       }
       if (!incoming.pathname.startsWith('/upstream/') && !incoming.pathname.startsWith('/relay-media/')) {
         const name = incoming.pathname === '/' ? 'index.html' : incoming.pathname.slice(1);
-        if (!publicFiles.has(name)) throw stop(404,'File unavailable.');
+        const vendorScript = /^vendor\/av\/(?:avplayer|\d+\.avplayer|[a-z0-9]+\.codec)\.js$/.test(name);
+        if (!publicFiles.has(name) && !vendorScript) throw stop(404,'File unavailable.');
         const file = join(directory,name), info = await stat(file);
-        res.setHeader('Content-Type',publicFiles.get(name)); res.setHeader('Content-Length',info.size);
+        res.setHeader('Content-Type',vendorScript ? 'text/javascript' : publicFiles.get(name)); res.setHeader('Content-Length',info.size);
         if (req.method === 'HEAD') res.end(); else await pipeline(createReadStream(file),res); return;
       }
       if (!base) throw stop(404,'Configure IPTV_SERVER to enable the connector.');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+      if (req.headers['sec-fetch-site'] === 'cross-site' || !['empty','video','audio',undefined].includes(req.headers['sec-fetch-dest'])) throw stop(403,'Open media from the player.');
       let url;
-      if (incoming.pathname.startsWith('/relay-media/')) url = checked(unseal(incoming.pathname.slice('/relay-media/'.length)),allowed);
+      if (incoming.pathname.startsWith('/relay-media/')) url = unseal(incoming.pathname.slice('/relay-media/'.length));
       else {
         const route = incoming.pathname.slice('/upstream'.length);
         const api = route === '/player_api.php';
@@ -97,27 +104,32 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetch, direct
       }
       const headers = {};
       if (req.headers.range) headers.Range = req.headers.range;
+      const apiRequest = incoming.pathname === '/upstream/player_api.php';
       const originalManifest = /\.m3u8$/i.test(url.pathname);
       let upstream;
       for (let attempt=0; attempt<6; attempt++) {
         const timer = setTimeout(() => aborter.abort(),30000);
-        try { upstream = await fetcher(url,{method:req.method,headers,redirect:'manual',signal:aborter.signal}); }
+        try { upstream = await fetcher(url,{method:req.method,headers,redirect:'manual',signal:aborter.signal},base.origin); }
         finally { clearTimeout(timer); }
         if (![301,302,303,307,308].includes(upstream.status)) break;
         await upstream.body?.cancel(); const location = upstream.headers.get('location');
-        if (!location || attempt === 5) throw stop(502,'Provider redirect failed.');
-        url = checked(new URL(location,url),allowed);
+        if (apiRequest || !location || attempt === 5) throw stop(502,'Provider redirect failed.');
+        const next = new URL(location,url);
+        if (!['http:','https:'].includes(next.protocol) || next.username || next.password || (url.protocol === 'https:' && next.protocol !== 'https:')) throw stop(502,'Invalid media redirect.');
+        url = next;
       }
       const type = upstream.headers.get('content-type') || 'application/octet-stream';
       const manifest = upstream.ok && (originalManifest || /mpegurl/i.test(type) || /\.m3u8$/i.test(url.pathname));
+      if (upstream.headers.get('content-encoding') && upstream.headers.get('content-encoding') !== 'identity') { await upstream.body?.cancel(); throw stop(502,'Unsupported upstream encoding.'); }
+      if (!apiRequest && /text\/html|javascript|image\/svg|application\/xhtml/i.test(type)) { await upstream.body?.cancel(); throw stop(415,'Expected media.'); }
       res.statusCode = upstream.status;
-      res.setHeader('Content-Type',manifest ? 'application/vnd.apple.mpegurl' : type);
+      res.setHeader('Content-Type',apiRequest ? 'application/json' : manifest ? 'application/vnd.apple.mpegurl' : /^(?:audio|video)\/[a-z0-9.+-]+$/i.test(type) ? type : 'application/octet-stream');
       for (const name of ['accept-ranges','content-range']) {
         if (upstream.headers.has(name) && !manifest) res.setHeader(name,upstream.headers.get(name));
       }
       if (!manifest && !upstream.headers.has('content-encoding') && upstream.headers.has('content-length')) res.setHeader('Content-Length',upstream.headers.get('content-length'));
       if (req.method === 'HEAD' || !upstream.body) { res.end(); return; }
-      if (manifest) { res.end(rewriteManifest(await boundedManifest(upstream.body),url,allowed)); return; }
+      if (manifest) { res.end(rewriteManifest(await boundedManifest(upstream.body),url,new Set([...allowed,url.origin]))); return; }
       await pipeline(Readable.fromWeb(upstream.body),res);
     } catch (error) {
       if (res.destroyed) return;
@@ -129,7 +141,7 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetch, direct
   };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const handler = createHandler({server:process.env.IPTV_SERVER,mediaOrigins:(process.env.IPTV_MEDIA_ORIGINS || '').split(',')});
+  const handler = createHandler({server:process.env.IPTV_SERVER,origin:process.env.AERIAL_ORIGIN,mediaOrigins:(process.env.IPTV_MEDIA_ORIGINS || '').split(',')});
   const host = process.env.HOST || '127.0.0.1', port = Number(process.env.PORT || 8080);
   http.createServer(handler).listen(port,host,() => console.log('Aerial TV listening on http://' + host + ':' + port));
 }

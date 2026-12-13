@@ -29,12 +29,53 @@ function favoriteId(item) { return item.kind + '/' + item.id; }
 function saveFavorites() {
   try { localStorage.setItem(favoriteKey, JSON.stringify([...favorites])); } catch { /* Session state stays available. */ }
 }
+let categoryNames = [];
+const category = el('category'), filter = el('categoryFilter'), menu = el('categoryMenu');
+function showCategoryOptions() {
+  const text = filter.value.toLocaleLowerCase().trim();
+  const matches = categoryNames.filter(name => name.toLocaleLowerCase().includes(text));
+  const options = document.createDocumentFragment();
+  for (const name of ['',...matches]) {
+    const button = make('button',name || 'All categories');
+    button.setAttribute('aria-pressed',String(name === category.value));
+    button.onclick = () => {
+      category.value = name; category.textContent = name || 'All categories';
+      limit = 60; closeCategories(true); draw();
+    };
+    options.append(button);
+  }
+  if (!matches.length) options.append(make('p','No matching categories'));
+  el('categoryOptions').replaceChildren(options);
+  el('categoryOptions').scrollTop = 0;
+}
+function closeCategories(focus=false) {
+  menu.hidden = true; category.setAttribute('aria-expanded','false'); filter.value = '';
+  if (focus) category.focus();
+}
+category.onclick = () => {
+  if (!menu.hidden) { closeCategories(); return; }
+  menu.hidden = false; category.setAttribute('aria-expanded','true');
+  showCategoryOptions(); filter.focus();
+};
+filter.oninput = showCategoryOptions;
+menu.onkeydown = event => {
+  const buttons = [...el('categoryOptions').querySelectorAll('button')];
+  const current = buttons.indexOf(document.activeElement);
+  if (event.key === 'Escape') closeCategories(true);
+  else if (event.key === 'ArrowDown') buttons[Math.min(buttons.length-1,current+1)]?.focus();
+  else if (event.key === 'ArrowUp') (buttons[current-1] || filter).focus();
+  else if (event.key === 'Enter' && document.activeElement === filter) buttons[filter.value.trim() ? 1 : 0]?.click();
+  else return;
+  event.preventDefault();
+};
+for (const event of ['pointerdown','focusin']) document.addEventListener(event,e => {
+  if (!menu.hidden && !el('categoryPicker').contains(e.target)) closeCategories();
+});
 function updateCategories() {
-  const category = el('category'), previous = category.value;
-  category.replaceChildren(new Option('All categories', ''));
-  const names = new Set(listings.flatMap(item => item.categories));
-  for (const name of [...names].sort((a,b) => a.localeCompare(b))) category.add(new Option(name, name));
-  category.value = names.has(previous) ? previous : '';
+  closeCategories();
+  categoryNames = [...new Set(listings.flatMap(item=>item.categories))].sort((a,b)=>a.localeCompare(b));
+  if (!categoryNames.includes(category.value)) category.value = '';
+  category.textContent = category.value || 'All categories';
 }
 function draw() {
   const q = el('search').value.trim().toLowerCase(), group = el('category').value;
@@ -45,14 +86,9 @@ function draw() {
     const row = make('li'), pick = make('button'), thumb = make('span'), text = make('span'), star = make('button');
     thumb.className = 'thumb'; thumb.textContent = item.name.slice(0,1);
     if (item.image) {
-      try {
-        const src = new URL(item.image, provider.server + '/');
-        if (['https:', 'http:'].includes(src.protocol) && !src.username && !src.password) {
-          const img = make('img'); img.loading = 'lazy'; img.alt = ''; img.referrerPolicy = 'no-referrer';
-          img.onerror = () => { thumb.textContent = item.name.slice(0,1); };
-          img.src = src.href; thumb.replaceChildren(img);
-        }
-      } catch { /* Use the initial when artwork is unavailable. */ }
+      const img = make('img'); img.loading = 'lazy'; img.alt = ''; img.referrerPolicy = 'no-referrer';
+      img.onerror = () => { thumb.textContent = item.name.slice(0,1); };
+      img.crossOrigin = 'anonymous'; img.src = item.image; thumb.replaceChildren(img);
     }
     text.className = 'record'; text.append(make('strong', item.name), make('small', item.categories.join(' · ')));
     pick.className = 'pick'; pick.append(thumb,text); pick.onclick = () => openItem(item);
@@ -94,12 +130,17 @@ el('login').onsubmit = async event => {
     if (!relay && location.protocol === 'https:' && url.startsWith('http:')) throw Error('Use the provider’s HTTPS address, or run the included connector for an HTTP provider.');
     candidate = new Provider(url,el('username').value,el('password').value,relay);
     await candidate.authenticate(); provider = candidate;
+    const policy = document.createElement('meta');
+    policy.httpEquiv = 'Content-Security-Policy';
+    policy.content = "img-src 'self' file: "+new URL(url).origin;
+    if (relay) policy.content += "; connect-src 'self' blob:; media-src 'self' blob:";
+    document.head.append(policy);
     el('password').value = ''; favoriteKey = 'aerial-favorites-v2/' + JSON.stringify([url,provider.username]);
     try { favorites = new Set(JSON.parse(localStorage.getItem(favoriteKey) || '[]')); } catch { favorites = new Set(); }
     el('entry').hidden = true; el('library').hidden = false; el('logout').hidden = false;
     el('status').textContent = 'Connected'; el('serverName').textContent = new URL(url).host;
     await openSection('live');
-  } catch (e) { candidate?.disconnect(); el('loginError').textContent = e.message; }
+  } catch (e) { candidate?.disconnect(); el('password').value = ''; el('loginError').textContent = e.message; }
   finally { el('connect').disabled = false; el('connect').textContent = 'Connect'; }
 };
 el('reveal').onclick = () => {
@@ -107,10 +148,12 @@ el('reveal').onclick = () => {
   el('password').type = showing ? 'text' : 'password'; el('reveal').textContent = showing ? 'Hide' : 'Show';
   el('reveal').setAttribute('aria-label', showing ? 'Hide password' : 'Show password'); el('reveal').setAttribute('aria-pressed',String(showing));
 };
+const player = new MediaPlayer();
 function stopPlayback() {
+  player.stop();
   playbackVersion++; playing = null; if (hls) { hls.destroy(); hls = null; }
   video.onerror = null; video.pause(); video.removeAttribute('src'); video.load();
-  el('screen').hidden = true; el('now').textContent = ''; el('playerStatus').textContent = ''; el('retry').hidden = true;
+  el('screen').hidden = true; el('playerStatus').textContent = ''; el('retry').hidden = true;
 }
 function libraryHls() {
   if (window.Hls) return Promise.resolve(window.Hls);
@@ -125,6 +168,11 @@ function libraryHls() {
 async function play(item) {
   stopPlayback(); const version = playbackVersion; playing = item;
   el('watchTitle').textContent = item.name; el('screen').hidden = false; el('playerStatus').textContent = 'Opening stream…';
+  video.hidden = item.kind !== 'live';
+  if (item.kind !== 'live') {
+    await player.open(provider.stream(item));
+    return;
+  }
   function failed(message) {
     if (version !== playbackVersion) return;
     if (hls) { hls.destroy(); hls = null; }
@@ -170,15 +218,11 @@ el('season').onchange = renderEpisodes; el('close').onclick = () => el('viewer')
 el('viewer').onclose = stopPlayback; el('retry').onclick = () => { if (playing) play(playing); };
 el('tabs').onclick = e => { const target = e.target.closest('[data-kind]'); if (target) openSection(target.dataset.kind); };
 el('refresh').onclick = () => openSection(kind,true);
-el('search').oninput = el('category').onchange = () => { if (!cache.has(kind)) return; limit = 60; draw(); };
+el('search').oninput = () => { if (!cache.has(kind)) return; limit = 60; draw(); };
 el('favorites').onclick = () => { favoritesOnly = !favoritesOnly; el('favorites').setAttribute('aria-pressed',String(favoritesOnly)); if (cache.has(kind)) draw(); };
 el('more').onclick = () => { limit += 60; draw(); };
 el('logout').onclick = () => {
-  catalogVersion++; provider?.disconnect(); provider = null; stopPlayback(); cache.clear(); listings = []; seasons.clear(); favorites.clear(); favoriteKey = '';
-  el('search').value = ''; el('category').replaceChildren(new Option('All categories','')); el('items').replaceChildren(); el('episodeList').replaceChildren(); el('season').replaceChildren();
-  el('password').type = 'password'; el('reveal').textContent = 'Show'; el('reveal').setAttribute('aria-label','Show password'); el('reveal').setAttribute('aria-pressed','false');
-  favoritesOnly = false; el('favorites').setAttribute('aria-pressed','false'); el('entry').hidden = false; el('library').hidden = true;
-  el('logout').hidden = true; el('status').textContent = 'Personal IPTV player'; el('password').focus();
+  catalogVersion++; provider?.disconnect(); stopPlayback(); location.reload();
 };
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
