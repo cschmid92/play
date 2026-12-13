@@ -44,6 +44,72 @@ async function readJson(response,limit) {
   try { return JSON.parse(parts.join('')); } catch { throw Error('Invalid Xtream API response. Check the provider address and port.'); }
 }
 
+// Xtream returns one JSON array, even for very large libraries. Split only at
+// outer-array separators so strings, escaped quotes and nested metadata stay intact.
+async function readCatalog(response, visit, onChunk) {
+  const reader = response.body?.getReader();
+  if (!reader) throw Error('The provider returned an empty catalog.');
+  const decoder = new TextDecoder();
+  let started = false, finished = false, quoted = false, escaped = false;
+  let depth = 0, count = 0, bytes = 0, length = 0;
+  let parts = [];
+  const invalid = () => Error('Invalid or incomplete provider catalog. Use Refresh to retry.');
+  function append(part) {
+    length += part.length;
+    if (length > 4*1024*1024) throw Error('An individual provider listing is too large.');
+    if (part) parts.push(part);
+  }
+  function consume(text) {
+    let start = 0;
+    for (let i=0; i<text.length; i++) {
+      const ch = text[i];
+      if (!started || finished) {
+        if (!started && ch === '[') started = true;
+        else if (![' ', '\n', '\r', '\t'].includes(ch)) throw invalid();
+        start = i+1;
+      } else if (quoted) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') quoted = false;
+      } else if (ch === '"') quoted = true;
+      else if (ch === '{' || ch === '[') depth++;
+      else if (depth === 0 && (ch === ',' || ch === ']')) {
+        append(text.slice(start,i));
+        const raw = parts.join('');
+        if (ch !== ']' || count || raw.trim()) {
+          let row;
+          try { row = JSON.parse(raw); } catch { throw invalid(); }
+          if (++count > 500000) throw Error('This catalog exceeds 500,000 entries.');
+          visit(row);
+        }
+        finished = ch === ']';
+        parts = []; length = 0; start = i+1;
+      } else if (ch === '}' || ch === ']') {
+        depth--;
+        if (depth < 0) throw invalid();
+      }
+    }
+    if (started && !finished) append(text.slice(start));
+  }
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 1024**3) throw Error('This catalog exceeds 1 GiB.');
+      consume(decoder.decode(value,{stream:true}));
+      onChunk();
+    }
+    consume(decoder.decode());
+    if (!finished) throw invalid();
+  } catch (error) {
+    await reader.cancel().catch(()=>{});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function extension(value, fallback) {
   const ext = String(value || fallback).toLowerCase();
   return /^[a-z0-9]{1,8}$/.test(ext) ? ext : fallback;
@@ -60,23 +126,27 @@ class Provider {
     }
     this.controller = new AbortController();
   }
-  disconnect() { this.controller.abort(); this.password = ''; this.username = ''; }
-  async api(action, parameters = {}) {
+  cancelCatalog() { this.catalogRequest?.abort(); }
+  disconnect() { this.cancelCatalog(); this.controller.abort(); this.password = ''; this.username = ''; }
+  async api(action, parameters = {}, {signal=this.controller.signal, read} = {}) {
     const endpoint = new URL(this.base + '/player_api.php');
     endpoint.search = new URLSearchParams({ username: this.username, password: this.password, ...parameters });
     if (action) endpoint.searchParams.set('action', action);
     const controller = new AbortController();
     const abort = () => controller.abort();
-    if (this.controller.signal.aborted) throw Error('Disconnected.');
-    this.controller.signal.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, 30000);
+    if (this.controller.signal.aborted || signal.aborted) throw Error('Disconnected.');
+    signal.addEventListener('abort', abort, { once: true });
+    let timer;
+    const resetTimeout = () => { clearTimeout(timer); timer = setTimeout(abort,30000); };
+    resetTimeout();
     try {
       const response = await fetch(endpoint, { signal: controller.signal, cache: 'no-store', credentials: 'omit', redirect:'error', referrerPolicy: 'no-referrer' });
       if ([401,403].includes(response.status)) throw Error('Access denied. Check your username, password and subscription.');
       if (!response.ok) throw Error('The server returned HTTP ' + response.status + '. Check its address and try again.');
+      if (read) return await read(response,resetTimeout);
       return await readJson(response,action ? 24*1024*1024 : 65536);
     } catch (error) {
-      if (controller.signal.aborted) throw Error(this.controller.signal.aborted ? 'Disconnected.' : 'The server timed out. Try again.');
+      if (controller.signal.aborted) throw Error(signal.aborted ? 'Disconnected.' : 'The server timed out. Try again.');
       if (error instanceof TypeError) {
         if (endpoint.protocol === 'http:' && window.isSecureContext) {
           throw Error('HTTP connection failed. Browsers can block HTTP providers from HTTPS or local-file pages. Use an HTTPS provider address if available, and check browser access (CORS).');
@@ -84,7 +154,7 @@ class Provider {
         throw Error('Could not reach the provider. Check its final API address and whether it allows browser requests (CORS).');
       }
       throw error;
-    } finally { clearTimeout(timer); this.controller.signal.removeEventListener('abort', abort); }
+    } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
   }
   async authenticate() {
     const account = (await this.api())?.user_info;
@@ -94,18 +164,29 @@ class Provider {
     if (expiry > 0 && expiry * 1000 <= Date.now()) throw Error('This subscription has expired.');
     this.formats = Array.isArray(account.allowed_output_formats) ? account.allowed_output_formats.slice(0,16).map(s => label(s).toLowerCase()) : [];
   }
-  async catalog(kind) {
-    const section = sections[kind];
-    const [rows, groups] = await Promise.all([this.api(section.items), this.api(section.groups).catch(() => [])]);
-    if (!Array.isArray(rows) || rows.length > 60000) throw Error('The server could not return this library. Use Refresh to try again.');
-    const names = new Map((Array.isArray(groups) ? groups.slice(0,5000) : []).filter(g=>validId(g?.category_id)).map(g => [String(g.category_id), label(g.category_name)]));
-    return rows.filter(r => validId(kind === 'series' ? r?.series_id : r?.stream_id)).map(r => {
-      const group = validId(r.category_id) ? String(r.category_id) : '';
-      const groups = (Array.isArray(r.category_ids) ? r.category_ids.slice(0,16).filter(validId).map(String) : [group]).filter(Boolean);
-      return { kind, id: String(kind === 'series' ? r.series_id : r.stream_id), name: label(r.name || r.title) || 'Untitled',
-        categories: [...new Set(groups.map(id => names.get(id) || 'Category ' + id))], image: poster(r.stream_icon || r.cover,this.server),
-        ext: extension(r.container_extension, 'mp4') };
-    });
+  async catalog(kind, onProgress) {
+    this.cancelCatalog();
+    const request = this.catalogRequest = new AbortController();
+    const signal = request.signal, section = sections[kind];
+    const items = [], server = this.server;
+    try {
+      const groups = await this.api(section.groups,{}, {signal}).catch(()=>[]);
+      const names = new Map((Array.isArray(groups) ? groups.slice(0,5000) : []).filter(g=>validId(g?.category_id)).map(g=>[String(g.category_id),label(g.category_name)]));
+      function add(row) {
+        const id = kind === 'series' ? row?.series_id : row?.stream_id;
+        if (!validId(id)) return;
+        const ids = Array.isArray(row.category_ids) ? row.category_ids.slice(0,16) : [row.category_id];
+        items.push({kind,id:String(id),name:label(row.name || row.title) || 'Untitled',
+          categories:[...new Set(ids.filter(validId).map(key=>names.get(String(key)) || 'Category '+key))],
+          image:poster(row.stream_icon || row.cover,server),ext:extension(row.container_extension,'mp4')});
+      }
+      let lastUpdate = 0;
+      await this.api(section.items,{}, {signal,read:(response,resetTimeout)=>readCatalog(response,add,()=>{
+        resetTimeout();
+        if (onProgress && Date.now()-lastUpdate >= 400) { lastUpdate = Date.now(); onProgress(items.length); }
+      })});
+      return items;
+    } finally { if (this.catalogRequest === request) this.catalogRequest = null; }
   }
   async episodes(seriesId) {
     const details = await this.api('get_series_info', { series_id: seriesId });

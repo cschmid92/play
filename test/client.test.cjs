@@ -48,6 +48,42 @@ test('provider payloads and resource origins are bounded',async()=>{
   assert.equal(run("validId('../outside')"),false);
 });
 
+test('movies and series load beyond 24 MiB and 60,000 titles',async()=>{
+  const total=60021, encoder=new TextEncoder();
+  const {run}=harness(async url=>{
+    if(url.searchParams.get('action').endsWith('_categories')) return Response.json([{category_id:8,category_name:'Cinema'}]);
+    let next=0;
+    return new Response(new ReadableStream({pull(c){
+      const start=next,batch=[];
+      for(let i=0;i<300 && next<total;i++,next++)
+        batch.push(JSON.stringify({stream_id:next,series_id:next,name:'Title '+next,category_id:8,plot:'x'.repeat(400)}));
+      c.enqueue(encoder.encode((start?',':'[')+batch.join(',')+(next===total?']':'')));
+      if(next===total)c.close();
+    }}));
+  });
+  run("const p=new Provider('http://tv.example','u','p')");
+  for(const kind of ['movie','series']){
+    const items=await run("p.catalog('"+kind+"')");
+    assert.equal(items.length,total);
+    assert.equal(items.at(-1).name,'Title 60020');
+    assert.equal(items.at(-1).categories[0],'Cinema');
+    assert.equal('plot' in items.at(-1),false);
+  }
+});
+
+test('streaming handles split UTF-8, escapes and nested rows and rejects incomplete catalogs',async()=>{
+  const {ctx,run}=harness();
+  const row={name:'Ciné 📺 },] " \\',meta:[{part:1},[1,2]]};
+  for(const [input,valid] of [[JSON.stringify([row,row]),true],['[]',true],['[{"id":1},]',false],['[{}',false],['{}',false],['[] extra',false]]){
+    ctx.source=new Response(new ReadableStream({start(c){for(const b of new TextEncoder().encode(input))c.enqueue(Uint8Array.of(b)); c.close()}}));
+    ctx.items=[];
+    const parsed=run('readCatalog(source,row=>items.push(row),()=>{})');
+    if(!valid) {await assert.rejects(parsed,/catalog/);continue;}
+    await parsed;
+    assert.deepEqual(JSON.parse(JSON.stringify(ctx.items)),JSON.parse(input));
+  }
+});
+
 test('category text filters independently of title search and resets to All categories',()=>{
   const {run,el}=harness();
   run("listings=[{name:'One',categories:['French']},{name:'Two',categories:['English']}]; updateCategories()");

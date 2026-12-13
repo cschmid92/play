@@ -73,7 +73,9 @@ for (const event of ['pointerdown','focusin']) document.addEventListener(event,e
 });
 function updateCategories() {
   closeCategories();
-  categoryNames = [...new Set(listings.flatMap(item=>item.categories))].sort((a,b)=>a.localeCompare(b));
+  const names = new Set();
+  for (const item of listings) for (const name of item.categories) names.add(name);
+  categoryNames = [...names].sort((a,b)=>a.localeCompare(b));
   if (!categoryNames.includes(category.value)) category.value = '';
   category.textContent = category.value || 'All categories';
 }
@@ -109,13 +111,16 @@ function draw() {
 }
 async function openSection(next, refresh = false) {
   const version = ++catalogVersion;
+  provider.cancelCatalog();
   const switched = next !== kind; kind = next;
   el('sectionTitle').textContent = sections[kind].label;
   document.querySelectorAll('[data-kind]').forEach(b => { const active = b.dataset.kind === kind; b.classList.toggle('active',active); b.setAttribute('aria-pressed',String(active)); });
   if (switched) { el('search').value = ''; el('category').value = ''; }
   limit = 60; listings = []; el('items').replaceChildren(); el('more').hidden = true; el('notice').textContent = 'Loading from your server…';
   try {
-    const items = !refresh && cache.has(kind) ? cache.get(kind) : await provider.catalog(kind);
+    const items = !refresh && cache.has(kind) ? cache.get(kind) : await provider.catalog(kind,count=>{
+      if (version === catalogVersion) el('notice').textContent = 'Loading '+count.toLocaleString()+' titles...';
+    });
     if (version !== catalogVersion) return;
     listings = items; cache.set(kind,items); updateCategories(); draw();
   } catch (e) { if (version === catalogVersion) { updateCategories(); el('notice').textContent = e.message; } }
