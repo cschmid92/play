@@ -1,0 +1,20 @@
+name: Browser playback
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test test/client.test.cjs
+      - name: Check movie and episode playback from a local file
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          npm install --prefix "$RUNNER_TEMP/aerial-qa" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=320x180:rate=24 -f lavfi -i sine=frequency=440 -t 5 -c:v mpeg4 -c:a ac3 "$RUNNER_TEMP/check.mkv"
+          NODE_PATH="$RUNNER_TEMP/aerial-qa/node_modules" node checks/browser.cjs "$RUNNER_TEMP/check.mkv"
