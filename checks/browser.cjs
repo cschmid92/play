@@ -6,39 +6,33 @@ const path = require('node:path');
 const http = require('node:http');
 const { pathToFileURL } = require('node:url');
 
-async function check(browser,clips,cdn,insecure) {
+function catalog(action) {
+  let json;
+  if (!action) json = {user_info:{auth:1}};
+  else if (action.endsWith('categories')) json = [{category_id:1,category_name:'Cinema'}];
+  else if (action === 'get_series_info') json = {episodes:{1:[{id:4,title:'Episode',container_extension:'mkv'}]}};
+  else json = [{stream_id:3,series_id:3,category_id:1,name:'Playback check',container_extension:'mkv'}];
+  return json;
+}
+
+async function check(browser,clips,appOrigin='') {
   const page = await browser.newPage();
-  const root = path.resolve(__dirname,'..');
-  const provider = insecure ? 'http://localhost:3456' : 'https://provider.example';
+  const provider = appOrigin || 'https://provider.example';
   let dialogs = 0;
   page.on('dialog', async dialog => { dialogs++; await dialog.dismiss(); });
-  if (insecure) {
-    await page.route('http://localhost/**',route => {
-      const file = path.resolve(root,'.'+new URL(route.request().url()).pathname);
-      if (!file.startsWith(root+path.sep)) return route.abort();
-      if (!fs.existsSync(file)) return route.fulfill({status:404,body:''});
-      return route.fulfill({path:file});
-    });
-  }
   const errors = [];
   const diagnostics = [];
   page.on('console',msg => { if (['error','warning'].includes(msg.type())) diagnostics.push(msg.text()); });
   page.on('pageerror', error => errors.push(error.stack || error.message));
-  await page.route(provider+'/**', async route => {
+  if (!appOrigin) await page.route(provider+'/**', async route => {
     const url = new URL(route.request().url());
     const headers = {'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Headers':'Range',
       'Access-Control-Expose-Headers':'Content-Range, Accept-Ranges, Content-Length'};
     if (url.pathname.endsWith('/player_api.php')) {
       const action = url.searchParams.get('action');
-      let json;
-      if (!action) json = {user_info:{auth:1}};
-      else if (action.endsWith('categories')) json = [{category_id:1,category_name:'Cinema'}];
-      else if (action === 'get_series_info') json = {episodes:{1:[{id:4,title:'Episode',container_extension:'mkv'}]}};
-      else json = [{stream_id:3,series_id:3,category_id:1,name:'Playback check',container_extension:'mkv'}];
-      return route.fulfill({headers,json});
+      return route.fulfill({headers,json:catalog(action)});
     }
     const kind=url.pathname.split('/')[1];
-    if (insecure) return route.fulfill({status:302,headers:{...headers,Location:cdn+'/'+kind}});
     const movie=clips[kind];
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = Number(range?.[1] || 0), end = Math.min(movie.length-1,Number(range?.[2] || movie.length-1));
@@ -46,7 +40,7 @@ async function check(browser,clips,cdn,insecure) {
     headers['Accept-Ranges'] = 'bytes';
     await route.fulfill({status:range ? 206 : 200,contentType:'application/octet-stream',headers,body:movie.subarray(start,end+1)});
   });
-  await page.goto(insecure ? 'http://localhost/index.html' : pathToFileURL(path.resolve(__dirname,'../index.html')).href);
+  await page.goto(appOrigin ? appOrigin+'/index.html' : pathToFileURL(path.resolve(__dirname,'../index.html')).href);
   await page.locator('#server').fill(provider);
   await page.locator('#username').fill('qa');
   await page.locator('#password').fill('qa');
@@ -106,10 +100,22 @@ async function main() {
   });
   await new Promise(resolve=>cdn.listen(0,'127.0.0.1',resolve));
   const address='http://127.0.0.1:'+cdn.address().port;
+  const {createHandler}=await import('../server.mjs');
+  const serve=createHandler();
+  const site=http.createServer((req,res)=>{
+    const url=new URL(req.url,'http://localhost');
+    if (url.pathname==='/player_api.php') {
+      res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(catalog(url.searchParams.get('action')))); return;
+    }
+    const kind=url.pathname.split('/')[1];
+    if (Object.hasOwn(clips,kind)) { res.writeHead(302,{Location:address+'/'+kind}).end(); return; }
+    return serve(req,res);
+  });
+  await new Promise(resolve=>site.listen(0,'127.0.0.1',resolve));
   const browser = await chromium.launch({ channel:'chrome', headless:true });
   try {
-    await check(browser,clips,address,false);
-    await check(browser,clips,address,true);
-  } finally { await browser.close(); cdn.close(); }
+    await check(browser,clips);
+    await check(browser,clips,'http://127.0.0.1:'+site.address().port);
+  } finally { await browser.close(); site.close(); cdn.close(); }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
