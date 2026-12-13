@@ -53,7 +53,23 @@ async function main() {
         throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
       }
       assert(await page.evaluate(() => player.av.getStreams().some(s=>String(s.mediaType).toLowerCase()==='audio')));
+      const audioPresent = await page.evaluate(async () => {
+        const output = player.av.getAudioOutputNode();
+        const analyser = output.context.createAnalyser();
+        output.connect(analyser);
+        const samples = new Uint8Array(analyser.fftSize);
+        try {
+          for (let attempt=0; attempt<30; attempt++) {
+            analyser.getByteTimeDomainData(samples);
+            if (samples.some(value=>Math.abs(value-128)>1)) return true;
+            await new Promise(resolve=>setTimeout(resolve,50));
+          }
+          return false;
+        } finally { output.disconnect(analyser); }
+      });
+      assert(audioPresent,kind+' should produce an audible AC-3 signal');
       await page.locator('#close').click();
+      await page.evaluate(() => player.closing);
     }
     assert.deepEqual(errors,[]);
     console.log('Passed file launch, sign-in, category selection and MKV movie/episode playback.');
