@@ -16,6 +16,7 @@ async function check(browser,clips,cdn,insecure) {
     await page.route('http://localhost/**',route => {
       const file = path.resolve(root,'.'+new URL(route.request().url()).pathname);
       if (!file.startsWith(root+path.sep)) return route.abort();
+      if (!fs.existsSync(file)) return route.fulfill({status:404,body:''});
       return route.fulfill({path:file});
     });
   }
