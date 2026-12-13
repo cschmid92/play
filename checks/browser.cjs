@@ -11,6 +11,8 @@ async function main() {
   try {
     const page = await browser.newPage();
     const errors = [];
+    const diagnostics = [];
+    page.on('console',msg => { if (['error','warning'].includes(msg.type())) diagnostics.push(msg.text()); });
     page.on('pageerror', error => errors.push(error.message));
     await page.route('https://provider.example/**', async route => {
       const url = new URL(route.request().url());
@@ -48,7 +50,7 @@ async function main() {
       try {
         await page.waitForFunction(() => player.av && Number(player.av.currentTime) > 400, null, {timeout:20000});
       } catch (error) {
-        throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.join(' / '),{cause:error});
+        throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
       }
       assert(await page.evaluate(() => player.av.getStreams().some(s=>String(s.mediaType).toLowerCase()==='audio')));
       await page.locator('#close').click();
