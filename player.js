@@ -56,13 +56,26 @@ class MediaPlayer {
       else if (el('extended').requestFullscreen) await el('extended').requestFullscreen();
       else el('viewer').classList.toggle('expanded');
     };
-    el('togglePlay').onclick = () => this.control(async av => {
+    el('togglePlay').onclick = () => {
+      if (this.stoppedLive) return this.open(this.stoppedLive,true);
+      if (this.liveSource && this.running) {
+        const source = this.liveSource;
+        this.stop();
+        this.stoppedLive = source;
+        el('extended').hidden = false;
+        el('togglePlay').textContent = 'Play live';
+        el('playerStatus').textContent = 'Live playback stopped.';
+        return;
+      }
+      return this.togglePlayback();
+    };
+    this.togglePlayback = () => this.control(async av => {
       if (this.running) await av.pause();
       else {
         await window.AVPlayer.audioContext?.resume();
         await av.play({audio:true,video:true,subtitle:false});
         this.running = true;
-        el('togglePlay').textContent = 'Pause';
+        el('togglePlay').textContent = this.liveSource ? 'Stop' : 'Pause';
       }
     });
     el('toggleSound').onclick = () => this.control(async av => {
@@ -84,6 +97,8 @@ class MediaPlayer {
   }
   stop() {
     this.version++;
+    this.liveSource = null;
+    this.stoppedLive = null;
     this.ready = this.running = this.scrubbing = this.busy = false;
     const old = this.av;
     this.av = null;
@@ -108,18 +123,22 @@ class MediaPlayer {
     menu.value = String(selected);
     menu.onchange = () => change(Number(menu.value));
   }
-  async open(url) {
+  async open(url,isLive=false) {
     const version = this.version;
+    this.liveSource = isLive ? url : null;
+    this.stoppedLive = null;
     el('extended').hidden = false;
+    el('seek').hidden = isLive;
+    el('elapsed').textContent = isLive ? 'LIVE' : '';
     el('playerStatus').textContent = 'Opening stream...';
-    try { await this.load(url,version); }
+    try { await this.load(url,version,isLive); }
     catch (error) {
       if (version !== this.version) return;
       if (error.name === 'NotAllowedError') el('playerStatus').textContent = 'Press Play to start.';
       else this.fail('Could not open this stream. Check browser access (CORS), the media format and provider availability.');
     }
   }
-  async load(url,version) {
+  async load(url,version,isLive) {
     const [AV] = await Promise.all([loadPlayer(),this.closing]);
     if (version !== this.version) return;
     const container = document.createElement('div');
@@ -135,28 +154,35 @@ class MediaPlayer {
     }
     const av = this.av = new LocalPlayer({
       container, getWasm:(type,id)=>binaries.get(codecName(type,id)), checkUseMSE:()=>false, enableWorker:false,
-      enableWebGPU:false, enableWebCodecs:true, enableHardware:true
+      enableWebGPU:false, enableWebCodecs:true, enableHardware:true,
+      preLoadTime:16
     });
     const listen = (event,callback) => av.on(event,(...args)=>{if (this.av === av) callback(...args);});
     listen('error',()=>this.fail('The player could not decode this stream.'));
-    listen('playing',()=>{this.running=true; el('togglePlay').textContent='Pause'; el('playerStatus').textContent='';});
+    listen('playing',()=>{this.running=true; el('togglePlay').textContent=isLive ? 'Stop' : 'Pause'; el('playerStatus').textContent='';});
     listen('paused',()=>{this.running=false; el('togglePlay').textContent='Play';});
     listen('ended',()=>{this.running=false; el('togglePlay').textContent='Replay';});
     listen('time',()=>{
-      if (this.scrubbing) return;
+      if (isLive || this.scrubbing) return;
       const current = av.currentTime, duration = av.getDuration();
       el('seek').max=String(duration); el('seek').value=String(current);
       el('elapsed').textContent=clock(current)+' / '+clock(duration);
     });
     el('togglePlay').textContent='Play'; el('toggleSound').textContent='Mute';
-    await av.load(url,{http:{credentials:'omit',referrerPolicy:'no-referrer'}});
+    await av.load(url,{isLive,ext:isLive ? 'm3u8' : undefined,http:{credentials:'omit',referrerPolicy:'no-referrer'}});
     if (version !== this.version) return;
-    const audio = av.getStreams().filter(s=>String(s.mediaType).toLowerCase()==='audio');
-    this.tracks(audio.map(s=>({id:s.id,name:s.metadata?.title,lang:s.metadata?.language})),av.getSelectedAudioStreamId(),id=>this.control(p=>p.selectAudio(id)));
+    if (isLive) {
+      const audio = await av.getAudioList();
+      if (version !== this.version) return;
+      this.tracks(audio.list,audio.selectedIndex,id=>this.control(p=>p.selectAudio(id)));
+    } else {
+      const audio = av.getStreams().filter(s=>String(s.mediaType).toLowerCase()==='audio');
+      this.tracks(audio.map(s=>({id:s.id,name:s.metadata?.title,lang:s.metadata?.language})),av.getSelectedAudioStreamId(),id=>this.control(p=>p.selectAudio(id)));
+    }
     this.ready = true;
     await av.play({audio:true,video:true,subtitle:false});
     if (version !== this.version) return;
-    this.running = true; el('togglePlay').textContent='Pause';
+    this.running = true; el('togglePlay').textContent=isLive ? 'Stop' : 'Pause';
     el('playerStatus').textContent = AV.audioContext?.state === 'suspended' ? 'Tap Enable sound to start audio.' : '';
     if (AV.audioContext?.state === 'suspended') {
       av.setVolume(0); el('toggleSound').textContent='Enable sound';

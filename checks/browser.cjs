@@ -1,4 +1,4 @@
-// Browser integration check. Run with Playwright Core, Chrome, and a short HEVC/AAC and HEVC/E-AC-3 MKV fixtures.
+// Browser integration check using local MKV and HLS fixtures.
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -15,7 +15,23 @@ function catalog(action) {
   return json;
 }
 
-async function check(browser,clips,appOrigin='') {
+function liveFixture(manifest) {
+  const directory = path.dirname(manifest);
+  const names = fs.readFileSync(manifest,'utf8').split(/\r?\n/).filter(line=>line.endsWith('.ts'));
+  let started;
+  return pathname => {
+    if (pathname.endsWith('.m3u8')) {
+      started ??= Date.now();
+      const first = Math.min(Math.floor((Date.now()-started)/1000),names.length-8);
+      const lines = names.slice(first,first+8).map(name=>'#EXTINF:1.0,\n'+name);
+      return {contentType:'application/vnd.apple.mpegurl',body:['#EXTM3U','#EXT-X-VERSION:3','#EXT-X-TARGETDURATION:1','#EXT-X-MEDIA-SEQUENCE:'+first,...lines,''].join('\n')};
+    }
+    const segment = path.basename(pathname);
+    if (names.includes(segment)) return {contentType:'video/mp2t',body:fs.readFileSync(path.join(directory,segment))};
+  };
+}
+
+async function check(browser,clips,live,appOrigin='') {
   const page = await browser.newPage();
   const provider = appOrigin || 'https://provider.example';
   let dialogs = 0;
@@ -33,6 +49,7 @@ async function check(browser,clips,appOrigin='') {
       return route.fulfill({headers,json:catalog(action)});
     }
     const kind=url.pathname.split('/')[1];
+    if (kind === 'live') return route.fulfill({...live(url.pathname),headers});
     const movie=clips[kind];
     const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = Number(range?.[1] || 0), end = Math.min(movie.length-1,Number(range?.[2] || movie.length-1));
@@ -50,12 +67,12 @@ async function check(browser,clips,appOrigin='') {
   await page.locator('#categoryFilter').fill('cin');
   await page.locator('#categoryFilter').press('Enter');
   assert.equal(await page.locator('#category').textContent(),'Cinema');
-  for (const kind of ['movie','series']) {
+  for (const kind of ['live','movie','series']) {
     await page.locator('[data-kind='+kind+']').click();
     await page.locator('#items .pick').first().click();
     if (kind === 'series') await page.locator('#episodeList button').first().click();
     try {
-      await page.waitForFunction(() => player.av && Number(player.av.currentTime) > 400, null, {timeout:20000});
+      await page.waitForFunction(() => player.ready && player.av.getStats().videoFrameRenderCount > 3 && Number(player.av.currentTime) > 400, null, {timeout:25000});
     } catch (error) {
       throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
     }
@@ -75,19 +92,36 @@ async function check(browser,clips,appOrigin='') {
       } finally { output.disconnect(analyser); }
     });
     assert(audioPresent,kind+' should produce an audio signal');
-    assert.equal(await page.locator('#video').isVisible(),false);
+    assert.equal(await page.locator('#seek').isVisible(),kind!=='live');
+    if (kind === 'live') {
+      await page.getByRole('button',{name:'Stop',exact:true}).click();
+      await page.getByRole('button',{name:'Play live'}).click();
+      await page.waitForFunction(()=>player.ready && player.av.getStats().videoFrameRenderCount>3);
+    } else if (appOrigin) {
+      const before = await page.evaluate(()=>Number(player.av.currentTime));
+      await page.context().setOffline(true);
+      try {
+        await page.waitForFunction(t=>Number(player.av.currentTime)>t+2000,before,{timeout:4000});
+      } finally { await page.context().setOffline(false); }
+    }
     await page.locator('#close').click();
     await page.evaluate(() => player.closing);
   }
   assert.equal(dialogs,0);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log('Passed sign-in, category selection and MKV movie/episode playback for '+provider);
+  console.log('Passed live HLS, MKV movie/episode and audio checks for '+provider);
 }
 
 async function main() {
   const clips={movie:fs.readFileSync(process.argv[2]),series:fs.readFileSync(process.argv[3])};
+  const live=liveFixture(process.argv[4]);
   const cdn=http.createServer((req,res)=>{
+    if (req.url.startsWith('/channels/')) {
+      const file = live(req.url);
+      if (!file) return res.writeHead(404).end();
+      return res.writeHead(200,{'Content-Type':file.contentType,'Access-Control-Allow-Origin':'*'}).end(file.body);
+    }
     const bytes=clips[req.url.slice(1)];
     if (!Buffer.isBuffer(bytes)) {res.writeHead(404).end();return;}
     const range=req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -108,14 +142,15 @@ async function main() {
       res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify(catalog(url.searchParams.get('action')))); return;
     }
     const kind=url.pathname.split('/')[1];
+    if (kind==='live' && url.pathname.endsWith('.m3u8')) return res.writeHead(302,{Location:address+'/channels/live.m3u8'}).end();
     if (Object.hasOwn(clips,kind)) { res.writeHead(302,{Location:address+'/'+kind}).end(); return; }
     return serve(req,res);
   });
   await new Promise(resolve=>site.listen(0,'127.0.0.1',resolve));
   const browser = await chromium.launch({ channel:'chrome', headless:true });
   try {
-    await check(browser,clips);
-    await check(browser,clips,'http://127.0.0.1:'+site.address().port);
+    await check(browser,clips,liveFixture(process.argv[4]));
+    await check(browser,clips,live,'http://127.0.0.1:'+site.address().port);
   } finally { await browser.close(); site.close(); cdn.close(); }
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

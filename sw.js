@@ -1,5 +1,5 @@
 'use strict';
-const cacheName = 'aerial-shell-v3-single';
+const cacheName = 'aerial-shell-v4-single';
 const shell = ['./', 'index.html', 'app.js', 'player.js', 'library.js', 'style.css', 'brand.svg', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 const allowed = new Set(shell.map(file => new URL(file, self.registration.scope).href));
 self.addEventListener('install', event => {

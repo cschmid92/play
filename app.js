@@ -1,10 +1,9 @@
 'use strict';
 
 const el = id => document.getElementById(id);
-const video = el('video');
 let provider = null, kind = 'live', listings = [], cache = new Map(), favorites = new Set(), favoriteKey = '';
 let catalogVersion = 0, playbackVersion = 0, favoritesOnly = false, limit = 60;
-let hls = null, hlsLibrary = null, playing = null, seasons = new Map();
+let playing = null, seasons = new Map();
 
 async function getConfiguration() {
   if (!/^https?:$/.test(location.protocol)) return null;
@@ -156,51 +155,18 @@ el('reveal').onclick = () => {
 const player = new MediaPlayer();
 function stopPlayback() {
   player.stop();
-  playbackVersion++; playing = null; if (hls) { hls.destroy(); hls = null; }
-  video.onerror = null; video.pause(); video.removeAttribute('src'); video.load();
+  playbackVersion++; playing = null;
   el('screen').hidden = true; el('playerStatus').textContent = ''; el('retry').hidden = true;
 }
-function libraryHls() {
-  if (window.Hls) return Promise.resolve(window.Hls);
-  if (!hlsLibrary) hlsLibrary = new Promise((resolve,reject) => {
-    const script = make('script'); script.src = 'hls.light.min.js';
-    script.onload = () => resolve(window.Hls);
-    script.onerror = () => { hlsLibrary = null; script.remove(); reject(Error('The HLS player could not load. Try again.')); };
-    document.head.append(script);
-  });
-  return hlsLibrary;
-}
 async function play(item) {
-  stopPlayback(); const version = playbackVersion; playing = item;
-  el('watchTitle').textContent = item.name; el('screen').hidden = false; el('playerStatus').textContent = 'Opening stream…';
-  video.hidden = item.kind !== 'live';
-  if (item.kind !== 'live') {
-    await player.open(provider.stream(item));
-    return;
-  }
-  function failed(message) {
-    if (version !== playbackVersion) return;
-    if (hls) { hls.destroy(); hls = null; }
-    video.onerror = null; el('playerStatus').textContent = message; el('retry').hidden = false;
-  }
+  stopPlayback();
+  playing = item;
+  el('watchTitle').textContent = item.name;
+  el('screen').hidden = false;
   try {
-    const url = provider.stream(item), isHls = item.kind === 'live' || item.ext === 'm3u8';
-    const apple = /iPhone|iPad|Macintosh/.test(navigator.userAgent) && !/Chrome\/|Edg\//.test(navigator.userAgent);
-    if (isHls && !(apple && video.canPlayType('application/vnd.apple.mpegurl'))) {
-      const Hls = await libraryHls(); if (version !== playbackVersion) return;
-      if (Hls?.isSupported()) {
-        hls = new Hls({backBufferLength:20,maxBufferLength:18,capLevelToPlayerSize:true});
-        hls.on(Hls.Events.ERROR, (_,info) => { if (info.fatal) failed('The stream could not be played. Check provider access and stream compatibility.'); });
-        hls.attachMedia(video); hls.loadSource(url);
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) video.src = url;
-      else throw Error('This browser cannot play HLS.');
-    } else video.src = url;
-    video.onerror = () => failed('Playback failed. Check the stream format, provider connection and account connection limit.');
-    await video.play(); if (version === playbackVersion && el('retry').hidden) el('playerStatus').textContent = '';
-  } catch (e) {
-    if (version !== playbackVersion) return;
-    if (e.name === 'NotAllowedError') el('playerStatus').textContent = 'Press Play in the video controls.';
-    else if (el('retry').hidden) failed(e.name === 'NotSupportedError' ? 'This stream format is unsupported by your browser.' : e.message);
+    await player.open(provider.stream(item), item.kind === 'live');
+  } catch (error) {
+    player.fail(error.message);
   }
 }
 function renderEpisodes() {

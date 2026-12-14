@@ -38,7 +38,7 @@
 </main>
 <dialog id="viewer" aria-labelledby="watchTitle"><div class="viewer-head"><h2 id="watchTitle"></h2><button id="close" aria-label="Close player">Close</button></div>
 <div id="episodes" hidden><label>Season<select id="season"></select></label><div id="episodeList"></div></div>
-<div id="screen" hidden><video id="video" crossorigin="anonymous" playsinline controls preload="none"></video><div id="extended" hidden>
+<div id="screen" hidden><div id="extended" hidden>
   <div id="canvas"></div>
   <div class="controls"><button id="togglePlay">Play</button><input type="range" id="seek" aria-label="Seek" min="0" max="0" value="0"><span id="elapsed"></span>
     <button id="toggleSound">Mute</button><button id="maximize">Fullscreen</button></div>

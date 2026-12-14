@@ -13,9 +13,9 @@ const project = dirname(fileURLToPath(import.meta.url));
 const root = existsSync(join(project, 'dist', 'index.html')) ? join(project, 'dist') : project;
 const publicFiles = new Map(Object.entries({
   'index.html':'text/html; charset=utf-8', 'style.css':'text/css', 'app.js':'text/javascript',
-  'player.js':'text/javascript', 'library.js':'text/javascript', 'sw.js':'text/javascript', 'hls.light.min.js':'text/javascript',
+  'player.js':'text/javascript', 'library.js':'text/javascript', 'sw.js':'text/javascript',
   'brand.svg':'image/svg+xml', 'icon-192.png':'image/png', 'icon-512.png':'image/png',
-  'manifest.webmanifest':'application/manifest+json', 'hls-LICENSE.txt':'text/plain'
+  'manifest.webmanifest':'application/manifest+json'
 }));
 function stop(status, message) { return Object.assign(new Error(message), { status }); }
 
