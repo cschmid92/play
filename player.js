@@ -68,13 +68,13 @@ class MediaPlayer {
     };
     this.volume = this.lastVolume = 1;
     for (const event of ['pointermove','pointerdown','keydown','focusin']) el('extended').addEventListener(event,()=>this.showControls());
-    el('togglePlay').onclick = () => this.control(async () => {
+    el('togglePlay').onclick = () => this.control(async av => {
       if (this.video) {
         if (this.video.paused) await this.video.play(); else this.video.pause();
-      } else if (this.running) await this.av.pause();
+      } else if (this.running) await av.pause();
       else {
         await window.AVPlayer.audioContext?.resume();
-        await this.av.play({audio:true,video:true,subtitle:false});
+        if (this.av === av) await av.play({audio:true,video:true,subtitle:false});
       }
     });
     el('toggleSound').onclick = () => this.setVolume(this.volume ? 0 : this.lastVolume);
@@ -254,7 +254,7 @@ class MediaPlayer {
     });
     const listen = (event,callback) => av.on(event,(...args)=>{if (this.av === av) callback(...args);});
     listen('error',()=>this.fail('The player could not decode this stream.'));
-    listen('playing',()=>this.playbackState(true));
+    listen('played',()=>this.playbackState(true));
     listen('paused',()=>this.playbackState(false));
     listen('ended',()=>this.playbackState(false));
     listen('time',()=>this.timeline(Number(av.currentTime),Number(av.getDuration())));
