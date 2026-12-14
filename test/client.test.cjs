@@ -97,7 +97,7 @@ test('category text filters independently of title search and resets to All cate
 test('all movie and episode extensions use the same engine',async()=>{
   const {ctx,run}=harness();
   const urls=[];
-  ctx.window.AVPlayer=class{on(){} async load(url,opts){assert.equal(opts.http.credentials,'omit');urls.push(url)} async play(){} async destroy(){} getStreams(){return []}getSelectedAudioStreamId(){return -1}};
+  ctx.window.AVPlayer=class{on(){} isMSE(){return false} async load(url,opts){assert.equal(opts.http.credentials,'omit');urls.push(url)} async play(){} async destroy(){} getStreams(){return []}getSelectedAudioStreamId(){return -1}};
   run('playerLibrary = Promise.resolve(window.AVPlayer)');
   for(const ext of ['mp4','mkv','webm','avi','m3u8']){
     await run("player.stop();player.open('https://tv.example/1."+ext+"')");

@@ -145,6 +145,13 @@ class MediaPlayer {
     container.className = 'renderer'; el('canvas').append(container);
     const binaries = new Map();
     class LocalPlayer extends AV {
+      // The software renderer receives a decoded audio timestamp before the device plays it.
+      videoSyncTime(pts) {
+        const latency = AV.audioContext?.outputLatency;
+        if (!Number.isFinite(latency) || latency <= 0) return pts;
+        const audible = pts - BigInt(Math.round(latency * 1000));
+        return audible > 0n ? audible : 0n;
+      }
       async getResource(type,id,mediaType) {
         const name = codecName(type,id);
         if (!name) return undefined;
@@ -153,7 +160,9 @@ class MediaPlayer {
       }
     }
     const av = this.av = new LocalPlayer({
-      container, getWasm:(type,id)=>binaries.get(codecName(type,id)), checkUseMSE:()=>false, enableWorker:false,
+      container, getWasm:(type,id)=>binaries.get(codecName(type,id)),
+      // AVPlayer calls this after checking both selected codecs with MediaSource.
+      checkUseMSE:()=>true, enableWorker:location.protocol !== 'file:',
       enableWebGPU:false, enableWebCodecs:true, enableHardware:true,
       preLoadTime:16
     });
@@ -183,8 +192,9 @@ class MediaPlayer {
     await av.play({audio:true,video:true,subtitle:false});
     if (version !== this.version) return;
     this.running = true; el('togglePlay').textContent=isLive ? 'Stop' : 'Pause';
-    el('playerStatus').textContent = AV.audioContext?.state === 'suspended' ? 'Tap Enable sound to start audio.' : '';
-    if (AV.audioContext?.state === 'suspended') {
+    const needsAudioGesture = !av.isMSE() && AV.audioContext?.state === 'suspended';
+    el('playerStatus').textContent = needsAudioGesture ? 'Tap Enable sound to start audio.' : '';
+    if (needsAudioGesture) {
       av.setVolume(0); el('toggleSound').textContent='Enable sound';
     }
   }

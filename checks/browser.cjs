@@ -33,6 +33,14 @@ function liveFixture(manifest) {
 
 async function check(browser,clips,live,appOrigin='') {
   const page = await browser.newPage();
+  // Read actual WebGL output between animation frames in the canvas-renderer check.
+  await page.addInitScript(()=>{
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function(type,options) {
+      if (type.includes('webgl')) options = {...options,preserveDrawingBuffer:true};
+      return original.call(this,type,options);
+    };
+  });
   const provider = appOrigin || 'https://provider.example';
   let dialogs = 0;
   page.on('dialog', async dialog => { dialogs++; await dialog.dismiss(); });
@@ -72,31 +80,20 @@ async function check(browser,clips,live,appOrigin='') {
     await page.locator('#items .pick').first().click();
     if (kind === 'series') await page.locator('#episodeList button').first().click();
     try {
-      await page.waitForFunction(() => player.ready && player.av.getStats().videoFrameRenderCount > 3 && Number(player.av.currentTime) > 400, null, {timeout:25000});
+      await page.waitForFunction(() => player.ready && Number(player.av.currentTime) > 400, null, {timeout:25000});
     } catch (error) {
       throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
     }
     assert(await page.evaluate(() => player.av.getStreams().some(s=>String(s.mediaType).toLowerCase()==='audio')));
-    const audioPresent = await page.evaluate(async () => {
-      const output = player.av.getAudioOutputNode();
-      const analyser = output.context.createAnalyser();
-      output.connect(analyser);
-      const samples = new Uint8Array(analyser.fftSize);
-      try {
-        for (let attempt=0; attempt<30; attempt++) {
-          analyser.getByteTimeDomainData(samples);
-          if (samples.some(value=>Math.abs(value-128)>1)) return true;
-          await new Promise(resolve=>setTimeout(resolve,50));
-        }
-        return false;
-      } finally { output.disconnect(analyser); }
-    });
-    assert(audioPresent,kind+' should produce an audio signal');
+    const timing = await page.evaluate(measureSync);
+    console.log(kind,appOrigin?'hosted':'file',JSON.stringify(timing));
+    assert(timing.pairs >= 3 && timing.maxOffsetMs < 160,kind+' flash/tone timing');
+    assert(timing.fps >= 18,kind+' frame delivery for a 24 fps source');
     assert.equal(await page.locator('#seek').isVisible(),kind!=='live');
     if (kind === 'live') {
       await page.getByRole('button',{name:'Stop',exact:true}).click();
       await page.getByRole('button',{name:'Play live'}).click();
-      await page.waitForFunction(()=>player.ready && player.av.getStats().videoFrameRenderCount>3);
+      await page.waitForFunction(()=>player.ready && Number(player.av.currentTime)>400);
     } else if (appOrigin) {
       const before = await page.evaluate(()=>Number(player.av.currentTime));
       await page.context().setOffline(true);
@@ -111,6 +108,48 @@ async function check(browser,clips,live,appOrigin='') {
   assert.deepEqual(errors,[]);
   await page.close();
   console.log('Passed live HLS, MKV movie/episode and audio checks for '+provider);
+}
+
+// The fixture flashes white and plays a tone on matching presentation timestamps.
+async function measureSync() {
+  const av = player.av;
+  const native = av.isMSE();
+  const picture = document.querySelector(native ? '#canvas video' : '#canvas canvas');
+  const context = native ? new AudioContext() : av.getAudioOutputNode().context;
+  const source = native ? context.createMediaElementSource(picture) : av.getAudioOutputNode();
+  if (native) source.connect(context.destination);
+  const analyser = context.createAnalyser();
+  analyser.fftSize = 512;
+  source.connect(analyser);
+  await context.resume();
+  const samples = new Uint8Array(analyser.fftSize);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  const pixel = canvas.getContext('2d',{willReadFrequently:true});
+  const frames = () => native ? picture.getVideoPlaybackQuality().totalVideoFrames-picture.getVideoPlaybackQuality().droppedVideoFrames : Number(av.getStats().videoFrameRenderCount);
+  const firstFrame = frames(), start = performance.now();
+  const flashes = [], tones = [];
+  let prevFlash, prevTone;
+  try {
+    while (performance.now()-start < 4400) {
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      const w = picture.videoWidth || picture.width, h = picture.videoHeight || picture.height;
+      pixel.drawImage(picture,w>>1,h>>1,1,1,0,0,1,1);
+      const flash = pixel.getImageData(0,0,1,1).data[0] > 150;
+      analyser.getByteTimeDomainData(samples);
+      const tone = samples.some(x=>Math.abs(x-128)>12);
+      const now = performance.now();
+      if (flash && prevFlash===false) flashes.push(now);
+      if (tone && prevTone===false) tones.push(now);
+      prevFlash=flash; prevTone=tone;
+    }
+    const end=performance.now();
+    const offsets=flashes.filter(t=>t>start+500 && t<end-250).map(t=>Math.min(...tones.map(a=>Math.abs(a-t))));
+    return {native,pairs:offsets.length,maxOffsetMs:Math.round(Math.max(...offsets)),fps:Math.round((frames()-firstFrame)*1000/(end-start))};
+  } finally {
+    source.disconnect(analyser);
+    if (native) await context.close();
+  }
 }
 
 async function main() {
