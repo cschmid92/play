@@ -10,10 +10,10 @@ const code = file => fs.readFileSync(path.join(root,file),'utf8');
 function harness(fetch) {
   const nodes = new Map();
   function node() {
-    return { value:'',textContent:'',hidden:true,children:[],dataset:{},classList:{remove(){},toggle(){}},
+    return { value:'',textContent:'',hidden:true,children:[],dataset:{},classList:{add(){},remove(){},toggle(){}},
       append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=xs},
       setAttribute(){},removeAttribute(){},querySelectorAll(){return this.children},
-      focus(){ctx.document.activeElement=this},click(){this.onclick()},pause(){},load(){},
+      addEventListener(){},focus(){ctx.document.activeElement=this},click(){this.onclick()},pause(){},load(){},
       play(){return Promise.reject(Object.assign(Error(),{name:'NotSupportedError'}))}
     };
   }
@@ -97,12 +97,13 @@ test('category text filters independently of title search and resets to All cate
 test('all movie and episode extensions use the same engine',async()=>{
   const {ctx,run}=harness();
   const urls=[];
-  ctx.window.AVPlayer=class{on(){} isMSE(){return false} async load(url,opts){assert.equal(opts.http.credentials,'omit');urls.push(url)} async play(){} async destroy(){} getStreams(){return []}getSelectedAudioStreamId(){return -1}};
+  ctx.window.AVPlayer=class{on(){} isMSE(){return false} setVolume(){} async load(url,opts){assert.equal(opts.http.credentials,'omit');urls.push(url)} async play(){} async destroy(){} getStreams(){return []}getSelectedAudioStreamId(){return -1}};
   run('playerLibrary = Promise.resolve(window.AVPlayer)');
-  for(const ext of ['mp4','mkv','webm','avi','m3u8']){
+  for(const ext of ['mp4','mkv','webm','avi','mov']){
     await run("player.stop();player.open('https://tv.example/1."+ext+"')");
   }
   assert.equal(urls.length,5);
+  run('player.stop()');
 });
 
 test('all bundled decoder and audio modules load as classic scripts from file and compile',async()=>{

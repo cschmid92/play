@@ -20,7 +20,13 @@ dialog.expanded{width:100vw;height:100dvh;max-height:none;margin:0;padding:10px}
 .controls{display:flex;gap:9px;flex-wrap:wrap;align-items:center;font-size:.9rem}
 .controls:not(:has(> :not([hidden]))){display:none}
 .controls button,.controls select{margin-top:9px}
-#seek{flex:1;min-width:90px;accent-color:var(--accent);padding:0}
-#elapsed{font-variant-numeric:tabular-nums}
-@media(max-width:760px){#categoryPicker{flex:1;max-width:60%}#categoryMenu{left:0;right:auto}#seek{order:-1;flex-basis:100%}.controls button{padding:8px}.controls{gap:5px}}
-
+#extended{position:relative;isolation:isolate;overflow:hidden;border-radius:6px;background:#000}
+#canvas video{width:100%;height:100%;max-height:none;object-fit:contain}
+.transport{position:absolute;inset:auto 0 0;display:grid;grid-template-columns:auto 1fr auto minmax(40px,80px) auto;align-items:center;gap:0 8px;padding:24px 14px 5px;background:linear-gradient(transparent,rgba(0,0,0,.83));color:white;transition:opacity .18s}
+#extended.idle:not(:has(:focus-visible)) .transport:not(:hover){opacity:0;pointer-events:none}
+.transport button{background:transparent;border:0;color:white;padding:6px;min-width:40px;min-height:40px;font:18px system-ui;border-radius:4px}
+.transport button:focus-visible,.transport input:focus-visible{outline:2px solid white;outline-offset:1px}
+.transport input[type=range]{padding:0;border:0;min-width:0;width:100%;height:18px;accent-color:white;cursor:pointer}
+#seek{grid-column:1/-1}
+#elapsed{font-size:.82rem;font-variant-numeric:tabular-nums}
+@media(max-width:760px){#categoryPicker{flex:1;max-width:60%}#categoryMenu{left:0;right:auto}.transport{padding-inline:6px;gap:0 2px}}

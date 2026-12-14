@@ -40,8 +40,13 @@
 <div id="episodes" hidden><label>Season<select id="season"></select></label><div id="episodeList"></div></div>
 <div id="screen" hidden><div id="extended" hidden>
   <div id="canvas"></div>
-  <div class="controls"><button id="togglePlay">Play</button><input type="range" id="seek" aria-label="Seek" min="0" max="0" value="0"><span id="elapsed"></span>
-    <button id="toggleSound">Mute</button><button id="maximize">Fullscreen</button></div>
+  <div class="transport" role="group" aria-label="Playback controls">
+    <input type="range" id="seek" aria-label="Seek" min="0" max="0" value="0" step="1000">
+    <button id="togglePlay" aria-label="Play" title="Play">&#9654;</button><span id="elapsed"></span>
+    <button id="toggleSound" aria-label="Mute" title="Mute">&#128266;&#xfe0e;</button>
+    <input id="volume" type="range" aria-label="Volume" min="0" max="1" step=".05" value="1">
+    <button id="maximize" aria-label="Fullscreen" title="Fullscreen">&#x26F6;</button>
+  </div>
 </div>
 <div class="controls"><select aria-label="Audio track" id="audioTrack" hidden></select></div></div>
 <p id="playerStatus" role="status"></p><button id="retry" hidden>Retry playback</button></dialog>

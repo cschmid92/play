@@ -18,5 +18,5 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/aerial-qa" --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
           ffmpeg -hide_banner -loglevel error -f lavfi -i "testsrc2=size=1280x720:rate=24,drawbox=x=iw/4:y=ih/4:w=iw/2:h=ih/2:c=black:t=fill,drawbox=x=iw/4:y=ih/4:w=iw/2:h=ih/2:c=white:t=fill:enable='lt(mod(t,1),0.4)'" -f lavfi -i "aevalsrc='if(lt(mod(t,1),0.4),0.5*sin(2*PI*440*t),0)':s=48000" -t 24 -c:v libx265 -preset ultrafast -c:a aac "$RUNNER_TEMP/movie.mkv"
           ffmpeg -hide_banner -loglevel error -i "$RUNNER_TEMP/movie.mkv" -c:v copy -c:a eac3 "$RUNNER_TEMP/episode.mkv"
-          ffmpeg -hide_banner -loglevel error -i "$RUNNER_TEMP/movie.mkv" -c:v libx264 -preset ultrafast -g 24 -sc_threshold 0 -c:a aac -f hls -hls_time 1 -hls_list_size 0 -hls_segment_filename "$RUNNER_TEMP/live-%02d.ts" "$RUNNER_TEMP/live.m3u8"
+          ffmpeg -hide_banner -loglevel error -stream_loop 2 -i "$RUNNER_TEMP/movie.mkv" -c:v libx264 -preset ultrafast -g 24 -sc_threshold 0 -c:a aac -f hls -hls_time 1 -hls_list_size 0 -hls_segment_filename "$RUNNER_TEMP/live-%02d.ts" "$RUNNER_TEMP/live.m3u8"
           NODE_PATH="$RUNNER_TEMP/aerial-qa/node_modules" node checks/browser.cjs "$RUNNER_TEMP/movie.mkv" "$RUNNER_TEMP/episode.mkv" "$RUNNER_TEMP/live.m3u8"

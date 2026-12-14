@@ -11,7 +11,7 @@ const AerialCodecs = new Map();
 function codecName(type,id) {
   return type === 'decoder' ? decoders.get(id) : type === 'resampler' ? 'resample' : type === 'stretchpitcher' ? 'stretchpitch' : undefined;
 }
-let playerLibrary;
+let playerLibrary, hlsLibrary;
 function localScript(path) {
   return new Promise((resolve,reject) => {
     const script = document.createElement('script');
@@ -38,6 +38,16 @@ function loadPlayer() {
   if (!playerLibrary) playerLibrary = localScript('vendor/av/avplayer.js').then(() => window.AVPlayer).catch(error => { playerLibrary = null; throw error; });
   return playerLibrary;
 }
+function loadHls() {
+  if (!hlsLibrary) hlsLibrary = localScript('hls.min.js').then(()=>window.Hls).catch(error=>{ hlsLibrary=null; throw error; });
+  return hlsLibrary;
+}
+function button(id,label,symbol) {
+  const control = el(id);
+  control.setAttribute('aria-label',label);
+  control.title = label;
+  control.textContent = symbol;
+}
 function clock(ms) {
   const seconds = Math.floor(Number(ms)/1000);
   return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
@@ -56,39 +66,58 @@ class MediaPlayer {
       else if (el('extended').requestFullscreen) await el('extended').requestFullscreen();
       else el('viewer').classList.toggle('expanded');
     };
-    el('togglePlay').onclick = () => {
-      if (this.stoppedLive) return this.open(this.stoppedLive,true);
-      if (this.liveSource && this.running) {
-        const source = this.liveSource;
-        this.stop();
-        this.stoppedLive = source;
-        el('extended').hidden = false;
-        el('togglePlay').textContent = 'Play live';
-        el('playerStatus').textContent = 'Live playback stopped.';
-        return;
-      }
-      return this.togglePlayback();
-    };
-    this.togglePlayback = () => this.control(async av => {
-      if (this.running) await av.pause();
+    this.volume = this.lastVolume = 1;
+    for (const event of ['pointermove','pointerdown','keydown','focusin']) el('extended').addEventListener(event,()=>this.showControls());
+    el('togglePlay').onclick = () => this.control(async () => {
+      if (this.video) {
+        if (this.video.paused) await this.video.play(); else this.video.pause();
+      } else if (this.running) await this.av.pause();
       else {
         await window.AVPlayer.audioContext?.resume();
-        await av.play({audio:true,video:true,subtitle:false});
-        this.running = true;
-        el('togglePlay').textContent = this.liveSource ? 'Stop' : 'Pause';
+        await this.av.play({audio:true,video:true,subtitle:false});
       }
     });
-    el('toggleSound').onclick = () => this.control(async av => {
-      await window.AVPlayer.audioContext?.resume();
-      av.setVolume(av.getVolume() ? 0 : 1);
-      el('playerStatus').textContent = '';
-      el('toggleSound').textContent = av.getVolume() ? 'Mute' : 'Unmute';
+    el('toggleSound').onclick = () => this.setVolume(this.volume ? 0 : this.lastVolume);
+    el('volume').oninput = () => this.setVolume(Number(el('volume').value));
+    el('seek').onchange = () => this.control(() => {
+      const ms = Number(el('seek').value);
+      if (this.video) this.video.currentTime = ms/1000;
+      else return this.av.seek(BigInt(ms));
     });
-    el('seek').onchange = () => this.control(av => av.seek(BigInt(el('seek').value)));
     el('seek').oninput = () => { this.scrubbing = true; el('elapsed').textContent = clock(el('seek').value); };
   }
+  setVolume(value) {
+    if (value) this.lastVolume = value;
+    this.volume = value;
+    if (this.video) {
+      this.video.muted = value === 0;
+      this.video.volume = value;
+    } else if (this.av && this.ready) {
+      if (value) window.AVPlayer.audioContext?.resume().catch(()=>{});
+      this.av.setVolume(value);
+    }
+    el('volume').value = value;
+    button('toggleSound',value ? 'Mute' : 'Unmute',value ? '\u{1F50A}\uFE0E' : '\u{1F507}\uFE0E');
+  }
+  showControls() {
+    clearTimeout(this.idle);
+    el('extended').classList.remove('idle');
+    if (this.running) this.idle = setTimeout(()=>el('extended').classList.add('idle'),2600);
+  }
+  playbackState(running) {
+    this.running = running;
+    button('togglePlay',running ? 'Pause' : 'Play',running ? '\u275A\u275A' : '\u25B6');
+    if (running) el('playerStatus').textContent = '';
+    this.showControls();
+  }
+  timeline(current,duration) {
+    if (this.live || this.scrubbing || !Number.isFinite(duration) || duration<=0) return;
+    el('seek').max = String(Math.round(duration));
+    el('seek').value = String(Math.round(current));
+    el('elapsed').textContent = clock(current)+' / '+clock(duration);
+  }
   async control(action) {
-    if (!this.av || !this.ready || this.busy) return;
+    if (!this.ready || this.busy) return;
     this.busy = true;
     const version = this.version;
     try { await action(this.av); }
@@ -97,8 +126,11 @@ class MediaPlayer {
   }
   stop() {
     this.version++;
-    this.liveSource = null;
-    this.stoppedLive = null;
+    clearTimeout(this.idle);
+    const video = this.video;
+    this.video = null;
+    this.hls?.destroy(); this.hls = null;
+    if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
     this.ready = this.running = this.scrubbing = this.busy = false;
     const old = this.av;
     this.av = null;
@@ -125,20 +157,74 @@ class MediaPlayer {
   }
   async open(url,isLive=false) {
     const version = this.version;
-    this.liveSource = isLive ? url : null;
-    this.stoppedLive = null;
+    this.live = isLive;
+    this.playbackState(false);
     el('extended').hidden = false;
     el('seek').hidden = isLive;
     el('elapsed').textContent = isLive ? 'LIVE' : '';
     el('playerStatus').textContent = 'Opening stream...';
-    try { await this.load(url,version,isLive); }
+    try {
+      if (isLive || /\.m3u8?$/i.test(new URL(url).pathname)) await this.openHls(url,version);
+      else await this.load(url,version);
+    }
     catch (error) {
       if (version !== this.version) return;
       if (error.name === 'NotAllowedError') el('playerStatus').textContent = 'Press Play to start.';
       else this.fail('Could not open this stream. Check browser access (CORS), the media format and provider availability.');
     }
   }
-  async load(url,version,isLive) {
+  async openHls(url,version) {
+    const video = this.video = document.createElement('video');
+    video.playsInline = true;
+    video.crossOrigin = 'anonymous';
+    el('canvas').append(video);
+    const on = (name,fn)=>video.addEventListener(name,()=>{if (version===this.version) fn();});
+    on('playing',()=>this.playbackState(true));
+    on('pause',()=>this.playbackState(false));
+    on('ended',()=>this.playbackState(false));
+    on('timeupdate',()=>this.timeline(video.currentTime*1000,video.duration*1000));
+    on('error',()=>this.fail('Could not play this stream. Check provider access and retry.'));
+    const native = video.canPlayType('application/vnd.apple.mpegurl');
+    const safari = /Apple/.test(navigator.vendor || '');
+    if (native && safari) video.src = url;
+    else {
+      const Hls = await loadHls();
+      if (version !== this.version) return;
+      if (Hls.isSupported()) {
+        const hls = this.hls = new Hls({backBufferLength:20,maxBufferLength:this.live ? 18 : 32,
+          capLevelToPlayerSize:true,enableInterstitialPlayback:false});
+        hls.on(Hls.Events.ERROR,(_,info)=>{
+          if (version === this.version && info.fatal) {
+            hls.destroy(); this.hls=null;
+            this.fail('The HLS stream stopped. Retry playback.');
+          }
+        });
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED,()=>{
+          if (version === this.version) this.tracks(hls.audioTracks,hls.audioTrack,id=>{hls.audioTrack=id;});
+        });
+        hls.on(Hls.Events.AUDIO_TRACK_SWITCHED,(_,track)=>{
+          if (version === this.version) el('audioTrack').value=String(track.id);
+        });
+        hls.attachMedia(video); hls.loadSource(url);
+      } else if (native) video.src=url;
+      else throw Error('HLS is unavailable.');
+    }
+    if (!this.hls && video.audioTracks) {
+      const tracks = video.audioTracks;
+      const update = () => {
+        if (version !== this.version) return;
+        const items = Array.from(tracks);
+        this.tracks(items.map(t=>({name:t.label,lang:t.language})),items.findIndex(t=>t.enabled),
+          id=>items.forEach((t,i)=>{t.enabled=i===id;}));
+      };
+      tracks.onaddtrack = tracks.onchange = update;
+      update();
+    }
+    this.ready=true;
+    this.setVolume(this.volume);
+    await video.play();
+  }
+  async load(url,version) {
     const [AV] = await Promise.all([loadPlayer(),this.closing]);
     if (version !== this.version) return;
     const container = document.createElement('div');
@@ -168,34 +254,23 @@ class MediaPlayer {
     });
     const listen = (event,callback) => av.on(event,(...args)=>{if (this.av === av) callback(...args);});
     listen('error',()=>this.fail('The player could not decode this stream.'));
-    listen('playing',()=>{this.running=true; el('togglePlay').textContent=isLive ? 'Stop' : 'Pause'; el('playerStatus').textContent='';});
-    listen('paused',()=>{this.running=false; el('togglePlay').textContent='Play';});
-    listen('ended',()=>{this.running=false; el('togglePlay').textContent='Replay';});
-    listen('time',()=>{
-      if (isLive || this.scrubbing) return;
-      const current = av.currentTime, duration = av.getDuration();
-      el('seek').max=String(duration); el('seek').value=String(current);
-      el('elapsed').textContent=clock(current)+' / '+clock(duration);
-    });
-    el('togglePlay').textContent='Play'; el('toggleSound').textContent='Mute';
-    await av.load(url,{isLive,ext:isLive ? 'm3u8' : undefined,http:{credentials:'omit',referrerPolicy:'no-referrer'}});
+    listen('playing',()=>this.playbackState(true));
+    listen('paused',()=>this.playbackState(false));
+    listen('ended',()=>this.playbackState(false));
+    listen('time',()=>this.timeline(Number(av.currentTime),Number(av.getDuration())));
+    await av.load(url,{http:{credentials:'omit',referrerPolicy:'no-referrer'}});
     if (version !== this.version) return;
-    if (isLive) {
-      const audio = await av.getAudioList();
-      if (version !== this.version) return;
-      this.tracks(audio.list,audio.selectedIndex,id=>this.control(p=>p.selectAudio(id)));
-    } else {
-      const audio = av.getStreams().filter(s=>String(s.mediaType).toLowerCase()==='audio');
-      this.tracks(audio.map(s=>({id:s.id,name:s.metadata?.title,lang:s.metadata?.language})),av.getSelectedAudioStreamId(),id=>this.control(p=>p.selectAudio(id)));
-    }
+    const audio = av.getStreams().filter(s=>String(s.mediaType).toLowerCase()==='audio');
+    this.tracks(audio.map(s=>({id:s.id,name:s.metadata?.title,lang:s.metadata?.language})),av.getSelectedAudioStreamId(),id=>this.control(p=>p.selectAudio(id)));
     this.ready = true;
     await av.play({audio:true,video:true,subtitle:false});
     if (version !== this.version) return;
-    this.running = true; el('togglePlay').textContent=isLive ? 'Stop' : 'Pause';
+    this.playbackState(true);
+    this.setVolume(this.volume);
     const needsAudioGesture = !av.isMSE() && AV.audioContext?.state === 'suspended';
-    el('playerStatus').textContent = needsAudioGesture ? 'Tap Enable sound to start audio.' : '';
+    el('playerStatus').textContent = needsAudioGesture ? 'Tap Unmute to start audio.' : '';
     if (needsAudioGesture) {
-      av.setVolume(0); el('toggleSound').textContent='Enable sound';
+      this.setVolume(0);
     }
   }
 }

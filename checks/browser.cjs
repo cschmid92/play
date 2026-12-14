@@ -10,6 +10,7 @@ function catalog(action) {
   let json;
   if (!action) json = {user_info:{auth:1}};
   else if (action.endsWith('categories')) json = [{category_id:1,category_name:'Cinema'}];
+  else if (action === 'get_live_streams') json = [3,5].map(stream_id=>({stream_id,category_id:1,name:'Channel '+stream_id}));
   else if (action === 'get_series_info') json = {episodes:{1:[{id:4,title:'Episode',container_extension:'mkv'}]}};
   else json = [{stream_id:3,series_id:3,category_id:1,name:'Playback check',container_extension:'mkv'}];
   return json;
@@ -80,20 +81,44 @@ async function check(browser,clips,live,appOrigin='') {
     await page.locator('#items .pick').first().click();
     if (kind === 'series') await page.locator('#episodeList button').first().click();
     try {
-      await page.waitForFunction(() => player.ready && Number(player.av.currentTime) > 400, null, {timeout:25000});
+      await page.waitForFunction(() => player.ready && (player.video ? player.video.readyState>=3 && !player.video.paused : Number(player.av.currentTime)>400), null, {timeout:25000});
     } catch (error) {
       throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
     }
-    assert(await page.evaluate(() => player.av.getStreams().some(s=>String(s.mediaType).toLowerCase()==='audio')));
+    if (kind==='live') {
+      const start=await page.evaluate(()=>player.video.currentTime);
+      await page.waitForFunction(t=>player.video.currentTime>t+10,start,{timeout:18000});
+    } else {
+      await page.locator('#extended').hover();
+      await page.getByRole('button',{name:'Pause',exact:true}).click();
+      await page.waitForFunction(()=>!player.running);
+      await page.locator('#seek').evaluate(input=>{
+        input.value='5000';
+        input.dispatchEvent(new Event('input'));
+        input.dispatchEvent(new Event('change'));
+      });
+      await page.waitForFunction(()=>!player.busy);
+      await page.getByRole('button',{name:'Play',exact:true}).click();
+      await page.waitForFunction(()=>player.running && Number(player.av.currentTime)>5500);
+    }
     const timing = await page.evaluate(measureSync);
     console.log(kind,appOrigin?'hosted':'file',JSON.stringify(timing));
     assert(timing.pairs >= 3 && timing.maxOffsetMs < 160,kind+' flash/tone timing');
     assert(timing.fps >= 18,kind+' frame delivery for a 24 fps source');
     assert.equal(await page.locator('#seek').isVisible(),kind!=='live');
     if (kind === 'live') {
-      await page.getByRole('button',{name:'Stop',exact:true}).click();
-      await page.getByRole('button',{name:'Play live'}).click();
-      await page.waitForFunction(()=>player.ready && Number(player.av.currentTime)>400);
+      await page.locator('#extended').hover();
+      await page.getByRole('button',{name:'Pause',exact:true}).click();
+      await page.waitForFunction(()=>player.video.paused);
+      await page.getByRole('button',{name:'Play',exact:true}).click();
+      await page.waitForFunction(()=>!player.video.paused);
+      await page.getByRole('button',{name:'Mute',exact:true}).click();
+      assert(await page.evaluate(()=>player.video.muted));
+      await page.getByRole('button',{name:'Unmute',exact:true}).click();
+      await page.locator('#close').click();
+      await page.locator('#items .pick').nth(1).click();
+      await page.waitForFunction(()=>player.video?.readyState>=3 && !player.video.paused);
+      assert.equal(await page.locator('#watchTitle').textContent(),'Channel 5');
     } else if (appOrigin) {
       const before = await page.evaluate(()=>Number(player.av.currentTime));
       await page.context().setOffline(true);
@@ -113,7 +138,7 @@ async function check(browser,clips,live,appOrigin='') {
 // The fixture flashes white and plays a tone on matching presentation timestamps.
 async function measureSync() {
   const av = player.av;
-  const native = av.isMSE();
+  const native = !!player.video || av.isMSE();
   const picture = document.querySelector(native ? '#canvas video' : '#canvas canvas');
   const context = native ? new AudioContext() : av.getAudioOutputNode().context;
   const source = native ? context.createMediaElementSource(picture) : av.getAudioOutputNode();

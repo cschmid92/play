@@ -15,7 +15,7 @@ const publicFiles = new Map(Object.entries({
   'index.html':'text/html; charset=utf-8', 'style.css':'text/css', 'app.js':'text/javascript',
   'player.js':'text/javascript', 'library.js':'text/javascript', 'sw.js':'text/javascript',
   'brand.svg':'image/svg+xml', 'icon-192.png':'image/png', 'icon-512.png':'image/png',
-  'manifest.webmanifest':'application/manifest+json'
+  'manifest.webmanifest':'application/manifest+json', 'hls.min.js':'text/javascript', 'hls-LICENSE.txt':'text/plain'
 }));
 function stop(status, message) { return Object.assign(new Error(message), { status }); }
 
