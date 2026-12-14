@@ -254,6 +254,7 @@ class MediaPlayer {
     });
     const listen = (event,callback) => av.on(event,(...args)=>{if (this.av === av) callback(...args);});
     listen('error',()=>this.fail('The player could not decode this stream.'));
+    listen('playing',()=>this.playbackState(true));
     listen('played',()=>this.playbackState(true));
     listen('paused',()=>this.playbackState(false));
     listen('ended',()=>this.playbackState(false));

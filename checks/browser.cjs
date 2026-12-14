@@ -76,58 +76,69 @@ async function check(browser,clips,live,appOrigin='') {
   await page.locator('#categoryFilter').fill('cin');
   await page.locator('#categoryFilter').press('Enter');
   assert.equal(await page.locator('#category').textContent(),'Cinema');
-  for (const kind of ['live','movie','series']) {
-    await page.locator('[data-kind='+kind+']').click();
-    await page.locator('#items .pick').first().click();
-    if (kind === 'series') await page.locator('#episodeList button').first().click();
-    try {
-      await page.waitForFunction(() => player.ready && (player.video ? player.video.readyState>=3 && !player.video.paused : Number(player.av.currentTime)>400), null, {timeout:25000});
-    } catch (error) {
-      throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
-    }
-    if (kind==='live') {
-      const start=await page.evaluate(()=>player.video.currentTime);
-      await page.waitForFunction(t=>player.video.currentTime>t+10,start,{timeout:18000});
-    } else {
-      await page.locator('#extended').hover();
-      await page.getByRole('button',{name:'Pause',exact:true}).click();
-      await page.waitForFunction(()=>!player.running);
-      await page.locator('#seek').evaluate(input=>{
-        input.value='5000';
-        input.dispatchEvent(new Event('input'));
-        input.dispatchEvent(new Event('change'));
-      });
-      await page.waitForFunction(()=>!player.busy);
-      await page.getByRole('button',{name:'Play',exact:true}).click();
-      await page.waitForFunction(()=>player.running && Number(player.av.currentTime)>5500);
-    }
-    const timing = await page.evaluate(measureSync);
-    console.log(kind,appOrigin?'hosted':'file',JSON.stringify(timing));
-    assert(timing.pairs >= 3 && timing.maxOffsetMs < 160,kind+' flash/tone timing');
-    assert(timing.fps >= 18,kind+' frame delivery for a 24 fps source');
-    assert.equal(await page.locator('#seek').isVisible(),kind!=='live');
-    if (kind === 'live') {
-      await page.locator('#extended').hover();
-      await page.getByRole('button',{name:'Pause',exact:true}).click();
-      await page.waitForFunction(()=>player.video.paused);
-      await page.getByRole('button',{name:'Play',exact:true}).click();
-      await page.waitForFunction(()=>!player.video.paused);
-      await page.getByRole('button',{name:'Mute',exact:true}).click();
-      assert(await page.evaluate(()=>player.video.muted));
-      await page.getByRole('button',{name:'Unmute',exact:true}).click();
-      await page.locator('#close').click();
-      await page.locator('#items .pick').nth(1).click();
-      await page.waitForFunction(()=>player.video?.readyState>=3 && !player.video.paused);
-      assert.equal(await page.locator('#watchTitle').textContent(),'Channel 5');
-    } else if (appOrigin) {
-      const before = await page.evaluate(()=>Number(player.av.currentTime));
-      await page.context().setOffline(true);
+  try {
+    for (const kind of ['live','movie','series']) {
+      await page.locator('[data-kind='+kind+']').click();
+      await page.locator('#items .pick').first().click();
+      if (kind === 'series') await page.locator('#episodeList button').first().click();
       try {
-        await page.waitForFunction(t=>Number(player.av.currentTime)>t+2000,before,{timeout:4000});
-      } finally { await page.context().setOffline(false); }
+        await page.waitForFunction(() => player.ready && (player.video ? player.video.readyState>=3 && !player.video.paused : Number(player.av.currentTime)>400), null, {timeout:25000});
+      } catch (error) {
+        throw Error(kind+' playback: '+await page.locator('#playerStatus').textContent()+'; '+errors.concat(diagnostics.slice(-12)).join(' / '),{cause:error});
+      }
+      if (kind==='live') {
+        const start=await page.evaluate(()=>player.video.currentTime);
+        await page.waitForFunction(t=>player.video.currentTime>t+10,start,{timeout:18000});
+      }
+      const timing = await page.evaluate(measureSync);
+      console.log(kind,appOrigin?'hosted':'file',JSON.stringify(timing));
+      assert(timing.pairs >= 3 && timing.maxOffsetMs < 160,kind+' flash/tone timing');
+      assert(timing.fps >= 18,kind+' frame delivery for a 24 fps source');
+      assert.equal(await page.locator('#seek').isVisible(),kind!=='live');
+      if (kind === 'live') {
+        await page.locator('#extended').hover();
+        await page.getByRole('button',{name:'Pause',exact:true}).click();
+        await page.waitForFunction(()=>player.video.paused);
+        await page.getByRole('button',{name:'Play',exact:true}).click();
+        await page.waitForFunction(()=>!player.video.paused);
+        await page.getByRole('button',{name:'Mute',exact:true}).click();
+        assert(await page.evaluate(()=>player.video.muted));
+        await page.getByRole('button',{name:'Unmute',exact:true}).click();
+        await page.locator('#close').click();
+        await page.locator('#items .pick').nth(1).click();
+        await page.waitForFunction(()=>player.video?.readyState>=3 && !player.video.paused);
+        assert.equal(await page.locator('#watchTitle').textContent(),'Channel 5');
+      } else {
+        await page.locator('#extended').hover();
+        await page.getByRole('button',{name:'Pause',exact:true}).click();
+        await page.waitForFunction(()=>!player.running);
+        await page.locator('#seek').evaluate(input=>{
+          input.value='10000';
+          input.dispatchEvent(new Event('input'));
+          input.dispatchEvent(new Event('change'));
+        });
+        await page.waitForFunction(()=>!player.busy);
+        await page.getByRole('button',{name:'Play',exact:true}).click();
+        await page.waitForFunction(()=>player.running && Number(player.av.currentTime)>10500);
+      }
+      if (kind!=='live' && appOrigin) {
+        const before = await page.evaluate(()=>Number(player.av.currentTime));
+        await page.context().setOffline(true);
+        try {
+          await page.waitForFunction(t=>Number(player.av.currentTime)>t+2000,before,{timeout:4000});
+        } finally { await page.context().setOffline(false); }
+      }
+      await page.locator('#close').click();
+      await page.evaluate(() => player.closing);
     }
-    await page.locator('#close').click();
-    await page.evaluate(() => player.closing);
+  } catch (error) {
+    const state = await page.evaluate(()=>({
+      title:el('watchTitle').textContent, status:el('playerStatus').textContent,
+      running:player.running, ready:player.ready, busy:player.busy,
+      label:el('togglePlay').title, decoder:player.av?.getStatus(),
+      time:String(player.av?.currentTime ?? player.video?.currentTime), dialog:el('viewer').open
+    }));
+    throw Error(JSON.stringify(state)+' '+errors.concat(diagnostics.slice(-5)).join(' / '),{cause:error});
   }
   assert.equal(dialogs,0);
   assert.deepEqual(errors,[]);
