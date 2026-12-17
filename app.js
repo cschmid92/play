@@ -89,7 +89,7 @@ function draw() {
     if (item.image) {
       const img = make('img'); img.loading = 'lazy'; img.alt = ''; img.referrerPolicy = 'no-referrer';
       img.onerror = () => { thumb.textContent = item.name.slice(0,1); };
-      img.crossOrigin = 'anonymous'; img.src = provider.relay ? './relay-image?src='+encodeURIComponent(item.image) : item.image; thumb.replaceChildren(img);
+      img.crossOrigin = 'anonymous'; img.referrerPolicy = 'no-referrer'; img.src = provider.relay ? './relay-image?src='+encodeURIComponent(item.image) : item.image; thumb.replaceChildren(img);
     }
     text.className = 'record'; text.append(make('strong', item.name), make('small', item.categories.join(' · ')));
     pick.className = 'pick'; pick.append(thumb,text); pick.onclick = () => openItem(item);
@@ -136,8 +136,11 @@ el('login').onsubmit = async event => {
     await candidate.authenticate(); provider = candidate;
     const policy = document.createElement('meta');
     policy.httpEquiv = 'Content-Security-Policy';
-    policy.content = "img-src 'self' file: "+new URL(url).origin;
-    if (relay) policy.content += "; connect-src 'self' blob:; media-src 'self' blob:";
+    const source = new URL(url);
+    const schemes = source.protocol === 'https:' ? 'https:' : 'http: https:';
+    const media = relay ? "'self' blob:" : schemes+' blob:';
+    const images = relay ? "'self'" : "'self' "+source.origin;
+    policy.content = 'img-src '+images+'; connect-src '+media+'; media-src '+media;
     document.head.append(policy);
     el('password').value = ''; favoriteKey = 'aerial-favorites-v2/' + JSON.stringify([url,provider.username]);
     try { favorites = new Set(JSON.parse(localStorage.getItem(favoriteKey) || '[]')); } catch { favorites = new Set(); }

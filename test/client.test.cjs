@@ -121,3 +121,23 @@ test('HTTP direct and connector URLs work without prompting',async()=>{
   await run("new Provider('http://tv.example','u','p').authenticate()");
   assert.equal(run("new Provider('http://tv.example','u','p','http://localhost/upstream').stream({kind:'movie',id:1,ext:'mkv'})"),'http://localhost/upstream/movie/u/p/1.mkv');
 });
+
+test('direct HLS accepts rotating CDNs and rejects unsafe targets before loading',()=>{
+  const {run}=harness();
+  const allow = run("value => mediaTargetAllowed(value,new URL('https://tv.example/live'))");
+  for (const url of ['https://edge1.example/video','https://edge2.example:8443/key','https://[2606:4700::1]/a'])
+    assert.equal(allow(url),true,url);
+  for (const url of ['http://edge.example/','file:///video','data:text/plain,abc','https://user@cdn.example/',
+    'https://127.1/','https://0x7f000001/','https://10.1.1.1/','https://192.168.1.3/','https://169.254.169.254/',
+    'https://[::ffff:127.0.0.1]/','https://[fc00::1]/','https://localhost./','https://router.local/'])
+    assert.equal(allow(url),false,url);
+  assert.ok(run("mediaTargetAllowed('http://192.168.1.2:8080/key',new URL('http://192.168.1.2:8080/live'))"));
+  const Loader = run("guardedLoader(class {load(ctx,cfg,cb){cb.onSuccess({url:cfg.final})}},new URL('https://tv.example'))");
+  const loader = new Loader();
+  const events = [];
+  const cb = {onSuccess:()=>events.push('ok'),onError:()=>events.push('blocked')};
+  loader.load({url:'https://localhost/key'},{},cb);
+  loader.load({url:'https://tv.example/list'},{final:'https://[::1]/'},cb);
+  loader.load({url:'https://cdn.example/list'},{final:'https://edge.example/list'},cb);
+  assert.deepEqual(events,['blocked','blocked','ok']);
+});

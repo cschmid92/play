@@ -23,6 +23,10 @@ Security modes
 
 Set IPTV_SERVER for protected playback. The connector restricts browser network requests to the app origin even if configuration loading fails. Raster artwork from the provider is relayed without redirects. Direct file and static hosting modes retain direct network access.
 
+Direct mode needs no domain list. After sign-in, HTTPS providers require HTTPS media, including redirected destinations. HTTP providers can still use HTTP and HTTPS. Artwork is limited to the provider and local app assets. HLS.js checks loader URLs before requesting playlists, keys and fragments. The chosen provider origin may be local. Other explicit private IP addresses and common local names are blocked by the loader.
+
+Browser limits: a public name may resolve to a private address. Redirects can reach a destination before the final URL is checked. Native HLS and AVPlayer use separate network paths outside the HLS.js loader. Use the connector for stronger network isolation.
+
 By default each media redirect can reach a public CDN without pre-registration. This does not prevent requests to arbitrary public hosts. Set IPTV_STRICT_MEDIA=1 to require the provider or IPTV_MEDIA_ORIGINS on every redirect. Use HTTPS where available. Keep the connector private.
 
 Media redirects may point to another public CDN. For additional origins linked directly from an HLS playlist, set IPTV_MEDIA_ORIGINS to their exact origins, separated by commas. Redirects from the login API are rejected.

@@ -1,5 +1,53 @@
 'use strict';
 
+// URL canonicalizes numeric IPv4 aliases and compressed IPv6 before classification.
+// DNS resolution and intermediate redirects remain under browser control.
+function mediaTargetAllowed(value, source) {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false;
+    if (url.origin === source.origin) return true; // Also supports an explicitly chosen LAN provider.
+    if (source.protocol === 'https:' && url.protocol !== 'https:') return false;
+    const host = url.hostname.replace(/\.+$/, '');
+    if (host.startsWith('[')) {
+      // Only global unicast, excluding transition and special-use prefixes.
+      const [a,b] = host.slice(1,-1).split(':').map(n => parseInt(n || '0',16));
+      return a >= 0x2000 && a < 0x4000 && a !== 0x2002 &&
+        !(a === 0x2001 && (b < 0x200 || b === 0xdb8)) && !(a === 0x3fff && b < 0x1000);
+    }
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      const [a,b,c] = host.split('.').map(Number);
+      return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+        (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+        (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+        (a === 203 && b === 0 && c === 113));
+    }
+    return host.includes('.') && !/(^|\.)(localhost|local|internal|home\.arpa)$/.test(host);
+  } catch { return false; }
+}
+
+function guardedLoader(Base, source, blocked) {
+  return class extends Base {
+    load(context, config, callbacks) {
+      const reject = () => {
+        if (blocked) queueMicrotask(blocked);
+        callbacks.onError({code:0,text:'Blocked media destination'},context,null,this.stats);
+      };
+      if (!mediaTargetAllowed(context.url,source)) return reject();
+      return super.load(context,config,{
+        ...callbacks,
+        onSuccess:(response,...args) => {
+          // XHR already followed the redirect. Do not consume an unsafe response.
+          if (response.url && !mediaTargetAllowed(response.url,source)) return reject();
+          callbacks.onSuccess(response,...args);
+        }
+      });
+    }
+  };
+}
+
 // Codec IDs from @libmedia/avutil 1.4.0. Only local, pinned modules can be loaded.
 const decoders = new Map([
   [2,'mpeg2video'],[12,'mpeg4'],[27,'h264'],[139,'vp8'],[167,'vp9'],[173,'hevc'],[225,'av1'],
@@ -164,6 +212,9 @@ class MediaPlayer {
     el('elapsed').textContent = isLive ? 'LIVE' : '';
     el('playerStatus').textContent = 'Opening stream...';
     try {
+      const source = new URL(url);
+      if (!mediaTargetAllowed(url,source) || (provider && source.origin !== new URL(provider.base).origin))
+        throw Error('Unexpected stream origin.');
       if (isLive || /\.m3u8?$/i.test(new URL(url).pathname)) await this.openHls(url,version);
       else await this.load(url,version);
     }
@@ -191,7 +242,13 @@ class MediaPlayer {
       const Hls = await loadHls();
       if (version !== this.version) return;
       if (Hls.isSupported()) {
-        const hls = this.hls = new Hls({backBufferLength:20,maxBufferLength:this.live ? 18 : 32,
+        const loader = guardedLoader(Hls.DefaultConfig.loader,new URL(url),()=>{
+          if (version !== this.version) return;
+          this.stop();
+          this.fail('Playback stopped. The playlist requested a blocked network destination.');
+        });
+        const hls = this.hls = new Hls({loader,
+          enableWorker:true,backBufferLength:20,maxBufferLength:this.live ? 18 : 32,
           capLevelToPlayerSize:true,enableInterstitialPlayback:false});
         hls.on(Hls.Events.ERROR,(_,info)=>{
           if (version === this.version && info.fatal) {
