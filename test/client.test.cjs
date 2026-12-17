@@ -141,3 +141,54 @@ test('direct HLS accepts rotating CDNs and rejects unsafe targets before loading
   loader.load({url:'https://cdn.example/list'},{final:'https://edge.example/list'},cb);
   assert.deepEqual(events,['blocked','blocked','ok']);
 });
+
+function liveHarness() {
+  const {ctx,run}=harness();
+  let now=0, tick, fragment, cleared=false;
+  ctx.performance = {now:()=>now};
+  ctx.setInterval = fn=>{ tick=fn; return 1; };
+  ctx.clearInterval = ()=>{ cleared=true; };
+  const video = { currentTime:10, playbackRate:1, paused:false, seeking:false,
+    buffered:{length:1,start:()=>5,end:()=>30},addEventListener(){},removeEventListener(){} };
+  const hls = {liveSyncPosition:26,on(name,fn){fragment=fn;},off(){fragment=null;}};
+  const reconnects=[];
+  const stop=run('watchLive')(video,hls,t=>reconnects.push(t));
+  function step(seconds=1,advance=0){
+    for(let i=0;i<seconds;i++){ now+=1000; video.currentTime+=advance; tick(); }
+  }
+  tick();
+  return {video,step,reconnects,frag:f=>fragment(null,{frag:{type:'main',cc:1,level:0,...f}}),
+    close(){stop();assert.ok(cleared);assert.equal(fragment,null);}};
+}
+
+test('live monitor ignores normal playback, short stalls, pause and resume',()=>{
+  const {video,step,reconnects,close}=liveHarness();
+  step(5); step(3,1); video.paused=true; step(30);
+  video.currentTime=18; video.paused=false; step(3,1);
+  assert.equal(video.currentTime,21); assert.deepEqual(reconnects,[]); close();
+});
+
+test('live monitor seeks first and escalates a persistent stall',()=>{
+  const {video,step,reconnects,close}=liveHarness();
+  step(6); assert.equal(video.currentTime,26); assert.deepEqual(reconnects,[]);
+  step(9); assert.deepEqual(reconnects,[]); step();
+  assert.equal(reconnects.length,1); close();
+});
+
+test('live monitor recovers from an empty buffer and presentation timestamp jumps',()=>{
+  const a=liveHarness(); a.video.buffered.length=0; a.step(6);
+  assert.equal(a.reconnects.length,1); a.close();
+  const b=liveHarness(); b.step(1,6); assert.equal(b.video.currentTime,26); b.close();
+  const c=liveHarness(); c.frag({sn:1,endPTS:10}); c.frag({sn:2,startPTS:14});
+  c.step(1,1); assert.equal(c.video.currentTime,26); c.close();
+  const d=liveHarness(); d.frag({sn:1,endPTS:10}); d.frag({sn:2,startPTS:14,cc:2});
+  d.step(1,1); assert.equal(d.video.currentTime,11); d.close();
+});
+
+test('live monitor waits for repeated audio/video timestamp skew',()=>{
+  const {frag,step,video,close}=liveHarness();
+  const elementaryStreams={audio:{startPTS:12},video:{startPTS:10}};
+  frag({sn:1,elementaryStreams}); step(1,1); assert.equal(video.currentTime,11);
+  frag({sn:2,elementaryStreams}); step(1,1); assert.equal(video.currentTime,26);
+  close();
+});

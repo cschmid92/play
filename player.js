@@ -100,6 +100,78 @@ function clock(ms) {
   const seconds = Math.floor(Number(ms)/1000);
   return Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
 }
+// Observe the presentation clock, not the distance to the live edge. A delayed
+// but smoothly playing stream does not by itself indicate audio/video drift.
+function watchLive(video, hls, reconnect) {
+  let previous, stalled = 0, cooldown = 0, seeking = false;
+  let lastFragment, timingFault = false, skewed = false;
+  const fragment = (_, {frag}) => {
+    if (frag.type !== 'main' || video.paused || video.seeking) return;
+    const streams = frag.elementaryStreams;
+    const skew = Math.abs(streams?.audio?.startPTS - streams?.video?.startPTS);
+    // Compare adjacent fragments only. Ad breaks and rendition switches can
+    // legitimately reset the timestamp origin.
+    if (lastFragment && frag.cc === lastFragment.cc && frag.level === lastFragment.level &&
+        frag.sn === lastFragment.sn + 1) {
+      const gap = frag.startPTS - lastFragment.endPTS;
+      if (Math.abs(gap) > 2 || (skewed && skew > 1.5)) timingFault = true;
+    }
+    skewed = skew > 1.5;
+    lastFragment = frag;
+  };
+  if (hls) hls.on('hlsFragChanged', fragment);
+  function reset() {
+    previous = lastFragment = undefined;
+    stalled = 0;
+    timingFault = skewed = seeking = false;
+  }
+  function tick() {
+    const now = performance.now();
+    if (video.paused || video.ended || video.error || video.playbackRate <= 0) return reset();
+    const current = {time:video.currentTime, now, rate:video.playbackRate};
+    const before = previous;
+    previous = current;
+    if (!before || now-before.now > 3000 || before.rate !== current.rate) {
+      stalled = 0;
+      timingFault = false;
+      return;
+    }
+    const elapsed = now-before.now;
+    const moved = current.time-before.time;
+    const jump = !video.seeking && !seeking && (moved < -1 || moved > elapsed*current.rate/1000 + 2);
+    seeking = video.seeking;
+    stalled = Math.abs(moved) < 0.01 ? stalled + elapsed : 0;
+    if (now < cooldown) { timingFault = false; return; }
+    if (!jump && !timingFault && stalled < 6000) return;
+
+    const stuck = stalled >= 6000;
+    reset();
+    // Let the engine handle short underruns. First seek within actual buffered
+    // media. Reopen only if the timeline stays stuck or there is nothing to seek.
+    const ranges = video.buffered;
+    if (stuck && (!ranges.length || video.seeking || (cooldown && now < cooldown + 15000))) {
+      cooldown = now + 10000;
+      reconnect(now);
+      return;
+    }
+    if (!ranges.length) return;
+    const i = ranges.length-1, start = ranges.start(i), end = ranges.end(i);
+    const sync = hls?.liveSyncPosition;
+    const target = Number.isFinite(sync) && sync >= start && sync < end-0.25
+      ? sync : Math.max(start, end-3);
+    cooldown = now + 10000;
+    try { video.currentTime = target; }
+    catch { reconnect(now); }
+  }
+  const timer = setInterval(tick,1000);
+  video.addEventListener('pause',reset);
+  return () => {
+    clearInterval(timer);
+    video.removeEventListener('pause',reset);
+    if (hls) hls.off('hlsFragChanged',fragment);
+  };
+}
+
 class MediaPlayer {
   constructor() {
     this.version = 0;
@@ -173,6 +245,7 @@ class MediaPlayer {
     finally { if (version === this.version) this.busy = this.scrubbing = false; }
   }
   stop() {
+    this.unwatch?.(); this.unwatch = null;
     this.version++;
     clearTimeout(this.idle);
     const video = this.video;
@@ -203,7 +276,7 @@ class MediaPlayer {
     menu.value = String(selected);
     menu.onchange = () => change(Number(menu.value));
   }
-  async open(url,isLive=false) {
+  async open(url,isLive=false,recovery={last:-Infinity,track:-1}) {
     const version = this.version;
     this.live = isLive;
     this.playbackState(false);
@@ -215,7 +288,7 @@ class MediaPlayer {
       const source = new URL(url);
       if (!mediaTargetAllowed(url,source) || (provider && source.origin !== new URL(provider.base).origin))
         throw Error('Unexpected stream origin.');
-      if (isLive || /\.m3u8?$/i.test(new URL(url).pathname)) await this.openHls(url,version);
+      if (isLive || /\.m3u8?$/i.test(new URL(url).pathname)) await this.openHls(url,version,recovery);
       else await this.load(url,version);
     }
     catch (error) {
@@ -224,7 +297,7 @@ class MediaPlayer {
       else this.fail('Could not open this stream. Check browser access (CORS), the media format and provider availability.');
     }
   }
-  async openHls(url,version) {
+  async openHls(url,version,recovery) {
     const video = this.video = document.createElement('video');
     video.playsInline = true;
     video.crossOrigin = 'anonymous';
@@ -252,12 +325,19 @@ class MediaPlayer {
           capLevelToPlayerSize:true,enableInterstitialPlayback:false});
         hls.on(Hls.Events.ERROR,(_,info)=>{
           if (version === this.version && info.fatal) {
+            this.unwatch?.(); this.unwatch = null;
             hls.destroy(); this.hls=null;
             this.fail('The HLS stream stopped. Retry playback.');
           }
         });
         hls.on(Hls.Events.AUDIO_TRACKS_UPDATED,()=>{
-          if (version === this.version) this.tracks(hls.audioTracks,hls.audioTrack,id=>{hls.audioTrack=id;});
+          if (version !== this.version) return;
+          if (hls.audioTracks[recovery.track]) {
+            const selected = recovery.track;
+            recovery.track = -1;
+            hls.audioTrack = selected;
+          }
+          this.tracks(hls.audioTracks,hls.audioTrack,id=>{hls.audioTrack=id;});
         });
         hls.on(Hls.Events.AUDIO_TRACK_SWITCHED,(_,track)=>{
           if (version === this.version) el('audioTrack').value=String(track.id);
@@ -271,6 +351,11 @@ class MediaPlayer {
       const update = () => {
         if (version !== this.version) return;
         const items = Array.from(tracks);
+        if (items[recovery.track]) {
+          const selected = recovery.track;
+          recovery.track = -1;
+          items.forEach((t,i)=>{t.enabled=i===selected;});
+        }
         this.tracks(items.map(t=>({name:t.label,lang:t.language})),items.findIndex(t=>t.enabled),
           id=>items.forEach((t,i)=>{t.enabled=i===id;}));
       };
@@ -279,6 +364,14 @@ class MediaPlayer {
     }
     this.ready=true;
     this.setVolume(this.volume);
+    if (this.live) {
+      this.unwatch = watchLive(video,this.hls,now=>{
+        if (version !== this.version || now-recovery.last < 30000) return;
+        const track = this.hls?.audioTrack ?? Array.from(video.audioTracks || []).findIndex(t=>t.enabled);
+        this.stop();
+        void this.open(url,true,{last:now,track});
+      });
+    }
     await video.play();
   }
   async load(url,version) {
