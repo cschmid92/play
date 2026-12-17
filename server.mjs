@@ -8,6 +8,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
+const relayPolicy = "default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; connect-src 'self' blob:; media-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 const key = randomBytes(32);
 const project = dirname(fileURLToPath(import.meta.url));
 const root = existsSync(join(project, 'dist', 'index.html')) ? join(project, 'dist') : project;
@@ -39,16 +41,16 @@ function checked(url, allowed) {
   if (!allowed.has(url.origin) || url.username || url.password) throw stop(502,'The provider redirected to an unconfigured media origin.');
   return url;
 }
-async function boundedManifest(body) {
+async function boundedBytes(body, limit) {
   const reader = body.getReader(), chunks = []; let bytes = 0;
   try {
     while (true) {
       const {done,value} = await reader.read(); if (done) break;
       bytes += value.length;
-      if (bytes > 4*1024*1024) { await reader.cancel(); throw stop(502,'Provider manifest is too large.'); }
+      if (bytes > limit) { await reader.cancel(); throw stop(502,'Provider resource is too large.'); }
       chunks.push(value);
     }
-    return Buffer.concat(chunks).toString('utf8');
+    return Buffer.concat(chunks);
   } finally { reader.releaseLock(); }
 }
 export function rewriteManifest(text, base, allowed) {
@@ -62,7 +64,7 @@ export function rewriteManifest(text, base, allowed) {
     return resource(line.trim());
   }).join('\n');
 }
-export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider, directory=root, origin=''}={}) {
+export function createHandler({server='', mediaOrigins=[], strictMedia=false, fetcher=fetchProvider, directory=root, origin=''}={}) {
   const hostOverride = origin ? new URL(origin).host : '';
   const base = server ? new URL(server) : null;
   if (base && (!['http:','https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash)) throw Error('IPTV_SERVER must be an HTTP(S) server base URL.');
@@ -79,10 +81,12 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider
       if (hostOverride ? req.headers.host !== hostOverride : !['localhost','127.0.0.1','::1',req.socket.localAddress].includes(host)) throw stop(403,'Invalid player host.');
       if (!['GET','HEAD'].includes(req.method)) throw stop(405,'Method unavailable.');
       const incoming = new URL(req.url,'http://localhost');
+      if (base) res.setHeader('Content-Security-Policy',relayPolicy);
+      const artwork = incoming.pathname === '/relay-image';
       if (incoming.pathname === '/aerial-provider.json') {
         res.setHeader('Content-Type','application/json'); res.end(JSON.stringify({ server:serverUrl })); return;
       }
-      if (!incoming.pathname.startsWith('/upstream/') && !incoming.pathname.startsWith('/relay-media/')) {
+      if (!artwork && !incoming.pathname.startsWith('/upstream/') && !incoming.pathname.startsWith('/relay-media/')) {
         const name = incoming.pathname === '/' ? 'index.html' : incoming.pathname.slice(1);
         const vendorScript = /^vendor\/av\/(?:avplayer|\d+\.avplayer|[a-z0-9]+\.codec)\.js$/.test(name);
         if (!publicFiles.has(name) && !vendorScript) throw stop(404,'File unavailable.');
@@ -92,9 +96,13 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider
       }
       if (!base) throw stop(404,'Configure IPTV_SERVER to enable the connector.');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-      if (req.headers['sec-fetch-site'] === 'cross-site' || !['empty','video','audio',undefined].includes(req.headers['sec-fetch-dest'])) throw stop(403,'Open media from the player.');
+      if (req.headers['sec-fetch-site'] === 'cross-site' || !(artwork ? ['image',undefined] : ['empty','video','audio',undefined]).includes(req.headers['sec-fetch-dest'])) throw stop(403,'Open media from the player.');
       let url;
-      if (incoming.pathname.startsWith('/relay-media/')) url = unseal(incoming.pathname.slice('/relay-media/'.length));
+      if (artwork) {
+        const source = incoming.searchParams.get('src') || '';
+        if (!source || source.length > 2048) throw stop(400,'Invalid image.');
+        url = checked(new URL(source),new Set([base.origin]));
+      } else if (incoming.pathname.startsWith('/relay-media/')) url = unseal(incoming.pathname.slice('/relay-media/'.length));
       else {
         const route = incoming.pathname.slice('/upstream'.length);
         const api = route === '/player_api.php';
@@ -113,12 +121,22 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider
         finally { clearTimeout(timer); }
         if (![301,302,303,307,308].includes(upstream.status)) break;
         await upstream.body?.cancel(); const location = upstream.headers.get('location');
-        if (apiRequest || !location || attempt === 5) throw stop(502,'Provider redirect failed.');
+        if (apiRequest || artwork || !location || attempt === 5) throw stop(502,'Provider redirect failed.');
         const next = new URL(location,url);
         if (!['http:','https:'].includes(next.protocol) || next.username || next.password || (url.protocol === 'https:' && next.protocol !== 'https:')) throw stop(502,'Invalid media redirect.');
-        url = next;
+        // Dynamic CDNs remain subject to DNS validation and address pinning on every hop.
+        url = strictMedia ? checked(next,allowed) : next;
       }
       const type = upstream.headers.get('content-type') || 'application/octet-stream';
+      if (artwork) {
+        const mime = type.split(';')[0].trim().toLowerCase();
+        if (!upstream.ok || !/^image\/(png|jpeg|webp|gif|avif|bmp|x-icon)$/.test(mime)) {
+          await upstream.body?.cancel(); throw stop(415,'Expected a raster image.');
+        }
+        res.setHeader('Content-Type',mime);
+        res.end(upstream.body ? await boundedBytes(upstream.body,5*1024*1024) : undefined);
+        return;
+      }
       const manifest = upstream.ok && (originalManifest || /mpegurl/i.test(type) || /\.m3u8$/i.test(url.pathname));
       if (upstream.headers.get('content-encoding') && upstream.headers.get('content-encoding') !== 'identity') { await upstream.body?.cancel(); throw stop(502,'Unsupported upstream encoding.'); }
       if (!apiRequest && /text\/html|javascript|image\/svg|application\/xhtml/i.test(type)) { await upstream.body?.cancel(); throw stop(415,'Expected media.'); }
@@ -129,7 +147,7 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider
       }
       if (!manifest && !upstream.headers.has('content-encoding') && upstream.headers.has('content-length')) res.setHeader('Content-Length',upstream.headers.get('content-length'));
       if (req.method === 'HEAD' || !upstream.body) { res.end(); return; }
-      if (manifest) { res.end(rewriteManifest(await boundedManifest(upstream.body),url,new Set([...allowed,url.origin]))); return; }
+      if (manifest) { res.end(rewriteManifest((await boundedBytes(upstream.body,2*1024*1024)).toString('utf8'),url,strictMedia ? allowed : new Set([...allowed,url.origin]))); return; }
       await pipeline(Readable.fromWeb(upstream.body),res);
     } catch (error) {
       if (res.destroyed) return;
@@ -141,8 +159,7 @@ export function createHandler({server='', mediaOrigins=[], fetcher=fetchProvider
   };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const handler = createHandler({server:process.env.IPTV_SERVER,origin:process.env.AERIAL_ORIGIN,mediaOrigins:(process.env.IPTV_MEDIA_ORIGINS || '').split(',')});
+  const handler = createHandler({server:process.env.IPTV_SERVER,strictMedia:process.env.IPTV_STRICT_MEDIA === '1',origin:process.env.AERIAL_ORIGIN,mediaOrigins:(process.env.IPTV_MEDIA_ORIGINS || '').split(',')});
   const host = process.env.HOST || '127.0.0.1', port = Number(process.env.PORT || 8080);
   http.createServer(handler).listen(port,host,() => console.log('Aerial TV listening on http://' + host + ':' + port));
 }
-

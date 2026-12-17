@@ -89,7 +89,7 @@ function draw() {
     if (item.image) {
       const img = make('img'); img.loading = 'lazy'; img.alt = ''; img.referrerPolicy = 'no-referrer';
       img.onerror = () => { thumb.textContent = item.name.slice(0,1); };
-      img.crossOrigin = 'anonymous'; img.src = item.image; thumb.replaceChildren(img);
+      img.crossOrigin = 'anonymous'; img.src = provider.relay ? './relay-image?src='+encodeURIComponent(item.image) : item.image; thumb.replaceChildren(img);
     }
     text.className = 'record'; text.append(make('strong', item.name), make('small', item.categories.join(' · ')));
     pick.className = 'pick'; pick.append(thumb,text); pick.onclick = () => openItem(item);
@@ -198,4 +198,3 @@ el('logout').onclick = () => {
 if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
   window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
 }
-
