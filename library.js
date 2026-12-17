@@ -56,7 +56,7 @@ async function readCatalog(response, visit, onChunk) {
   const invalid = () => Error('Invalid or incomplete provider catalog. Use Refresh to retry.');
   function append(part) {
     length += part.length;
-    if (length > 128*1024) throw Error('An individual provider listing is too large.');
+    if (length > 4*1024*1024) throw Error('An individual provider listing is too large.');
     if (part) parts.push(part);
   }
   function consume(text) {
@@ -79,7 +79,7 @@ async function readCatalog(response, visit, onChunk) {
         if (ch !== ']' || count || raw.trim()) {
           let row;
           try { row = JSON.parse(raw); } catch { throw invalid(); }
-          if (++count > 100000) throw Error('This catalog exceeds 100,000 entries.');
+          if (++count > 500000) throw Error('This catalog exceeds 500,000 entries.');
           visit(row);
         }
         finished = ch === ']';
@@ -96,7 +96,7 @@ async function readCatalog(response, visit, onChunk) {
       const {done,value} = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > 128*1024*1024) throw Error('This catalog exceeds 128 MiB.');
+      if (bytes > 1024**3) throw Error('This catalog exceeds 1 GiB.');
       consume(decoder.decode(value,{stream:true}));
       onChunk();
     }
@@ -145,7 +145,7 @@ class Provider {
       if ([401,403].includes(response.status)) throw Error('Access denied. Check your username, password and subscription.');
       if (!response.ok) throw Error('The server returned HTTP ' + response.status + '. Check its address and try again.');
       if (read) return await read(response,resetTimeout);
-      return await readJson(response,action ? 8*1024*1024 : 65536);
+      return await readJson(response,action ? 24*1024*1024 : 65536);
     } catch (error) {
       if (controller.signal.aborted) throw Error(signal.aborted ? 'Disconnected.' : 'The server timed out. Try again.');
       if (error instanceof TypeError) {
@@ -196,7 +196,7 @@ class Provider {
     for (const [season, entries] of Object.entries(details?.episodes || {})) {
       for (const episode of Array.isArray(entries) ? entries : [entries]) {
         if (!validId(episode?.id) || !validId(episode.season ?? season)) continue;
-        if (++count > 2000) throw Error('Too many episodes in the provider response.');
+        if (++count > 5000) throw Error('Too many episodes in the provider response.');
         const key = String(episode.season ?? season);
         if (!result.has(key)) result.set(key, []);
         result.get(key).push({ kind:'series', id:String(episode.id), number:Number(episode.episode_num) || 0,

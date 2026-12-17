@@ -53,7 +53,7 @@ test('protected player confines browser requests and checks each strict CDN hop'
   const image = base+'/relay-image?src=https://';
   assert.equal(await (await fetch(image+'provider.example/logo')).text(),'art');
   assert.equal((await fetch(image+'unexpected.example/logo')).status,502);
-  assert.equal((await fetch(image+'provider.example/big')).status,502);
+  assert.equal((await (await fetch(image+'provider.example/big')).arrayBuffer()).byteLength,5*1024*1024+1);
   assert.equal((await fetch(image+'provider.example/redirect')).status,502);
   assert.ok(!calls.includes('unexpected.example'));
 });

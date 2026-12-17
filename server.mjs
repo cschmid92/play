@@ -100,7 +100,7 @@ export function createHandler({server='', mediaOrigins=[], strictMedia=false, fe
       let url;
       if (artwork) {
         const source = incoming.searchParams.get('src') || '';
-        if (!source || source.length > 2048) throw stop(400,'Invalid image.');
+        if (!source) throw stop(400,'Invalid image.');
         url = checked(new URL(source),new Set([base.origin]));
       } else if (incoming.pathname.startsWith('/relay-media/')) url = unseal(incoming.pathname.slice('/relay-media/'.length));
       else {
@@ -134,7 +134,8 @@ export function createHandler({server='', mediaOrigins=[], strictMedia=false, fe
           await upstream.body?.cancel(); throw stop(415,'Expected a raster image.');
         }
         res.setHeader('Content-Type',mime);
-        res.end(upstream.body ? await boundedBytes(upstream.body,5*1024*1024) : undefined);
+        if (req.method === 'HEAD' || !upstream.body) res.end();
+        else await pipeline(Readable.fromWeb(upstream.body),res);
         return;
       }
       const manifest = upstream.ok && (originalManifest || /mpegurl/i.test(type) || /\.m3u8$/i.test(url.pathname));
@@ -147,7 +148,7 @@ export function createHandler({server='', mediaOrigins=[], strictMedia=false, fe
       }
       if (!manifest && !upstream.headers.has('content-encoding') && upstream.headers.has('content-length')) res.setHeader('Content-Length',upstream.headers.get('content-length'));
       if (req.method === 'HEAD' || !upstream.body) { res.end(); return; }
-      if (manifest) { res.end(rewriteManifest((await boundedBytes(upstream.body,2*1024*1024)).toString('utf8'),url,strictMedia ? allowed : new Set([...allowed,url.origin]))); return; }
+      if (manifest) { res.end(rewriteManifest((await boundedBytes(upstream.body,4*1024*1024)).toString('utf8'),url,strictMedia ? allowed : new Set([...allowed,url.origin]))); return; }
       await pipeline(Readable.fromWeb(upstream.body),res);
     } catch (error) {
       if (res.destroyed) return;

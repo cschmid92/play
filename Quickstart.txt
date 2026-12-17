@@ -21,11 +21,9 @@ Open http://127.0.0.1:8080 and enter your account credentials. The connector fil
 
 Security modes
 
-Set IPTV_SERVER for protected playback. The connector restricts browser network requests to the app origin even if configuration loading fails. Raster artwork from the provider is relayed without redirects (5 MiB maximum). Direct file and static hosting modes retain direct network access.
+Set IPTV_SERVER for protected playback. The connector restricts browser network requests to the app origin even if configuration loading fails. Raster artwork from the provider is relayed without redirects. Direct file and static hosting modes retain direct network access.
 
 By default each media redirect can reach a public CDN without pre-registration. This does not prevent requests to arbitrary public hosts. Set IPTV_STRICT_MEDIA=1 to require the provider or IPTV_MEDIA_ORIGINS on every redirect. Use HTTPS where available. Keep the connector private.
-
-Limits per section are 128 MiB and 100,000 listings, with 128 Ki characters per listing. Other metadata responses are limited to 8 MiB, episodes to 2,000 per series and relayed playlists to 2 MiB. Oversized responses are rejected.
 
 Media redirects may point to another public CDN. For additional origins linked directly from an HLS playlist, set IPTV_MEDIA_ORIGINS to their exact origins, separated by commas. Redirects from the login API are rejected.
 
